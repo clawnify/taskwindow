@@ -8,9 +8,9 @@ import { registerTools } from "./tools.js";
  * Streamable HTTP can hit it.
  */
 export function createMcpRequestHandler({ bridge, version, updates = null, logger = console }) {
-  return async function handleMcpRequest(req, res, parsedBody) {
+  return async function handleMcpRequest(req, res, parsedBody, scope = null) {
     const server = new McpServer({ name: "taskwindow", version });
-    registerTools(server, { bridge, version, updates, logger });
+    registerTools(server, { bridge, version, updates, logger, scope });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toolDefs } from "../src/tools.js";
+import { registerTools, toolDefs } from "../src/tools.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const extToolsDir = join(root, "extension", "tools");
@@ -166,4 +166,22 @@ test("every session-scoped tool declares sessionToken", () => {
     .map((def) => def.name);
 
   assert.deepEqual(missing, [], `tools missing sessionToken: ${missing.join(", ")}`);
+});
+
+test("scoped MCP registers single browser operations and wraps dispatch across version skew", async () => {
+  const handlers = new Map();
+  const server = { registerTool(name, schema, fn) { handlers.set(name, { schema, fn }); } };
+  const sent = [];
+  const scope = "scoped:2f5ec3bc-ec61-41cc-a5a6-a076a5cf6b38";
+  registerTools(server, {
+    scope, logger: { error() {} },
+    bridge: { async sendTool(name, args) {
+      sent.push({ name, args });
+      throw new Error("Unknown tool session_tool");
+    } },
+  });
+  for (const name of ["browser_batch", "shortcuts_execute", "javascript_execute"]) assert.equal(handlers.has(name), false);
+  assert.equal(handlers.get("tabs_create").schema.inputSchema.sessionToken, undefined);
+  assert.equal((await handlers.get("tabs_list").fn({})).isError, true);
+  assert.deepEqual(sent, [{ name: "session_tool", args: { name: "tabs_list", args: {}, scope } }]);
 });

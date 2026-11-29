@@ -158,6 +158,7 @@ async function connect() {
     socket.send(
       JSON.stringify({
         type: "hello",
+        scopedSessions: true,
         protocol: 1,
         version,
         id: chrome.runtime.id,

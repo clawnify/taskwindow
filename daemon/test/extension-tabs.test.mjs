@@ -596,3 +596,19 @@ test("a refused debugger attachment does not prevent navigation away from a rest
   const result = await navigate({ tabId: data.id, sessionToken: data.sessionToken, url: "https://example.com" });
   assert.equal(result.data.url, "https://example.com");
 });
+
+test("remote scoped sessions stay inside their groups while local All tabs is enabled", async () => {
+  const mock = makeChrome();
+  mock.storage.set("allowAllTabs", true);
+  const { tabsCreate, tabsList, resolveTab } = await loadTabs(mock);
+  const scope = "scoped:0495a929-4001-4ed3-b7ca-7585df4a5411";
+  const other = await tabsCreate({ url: "https://other.example", task: "Other", longRunning: false });
+  await assert.rejects(resolveTab(undefined, scope), /No tabs/);
+  const mine = await tabsCreate({ url: "https://mine.example", task: "Mine", longRunning: false, sessionToken: scope });
+  assert.deepEqual((await tabsList({ sessionToken: scope })).data.map(t => t.id), [mine.data.id]);
+  await assert.rejects(resolveTab(other.data.id, scope), /not in your session/);
+  await chrome.tabs.group({ tabIds: [other.data.id], groupId: mine.data.groupId });
+  assert.deepEqual((await tabsList({ sessionToken: scope })).data.map(t => t.id), [mine.data.id]);
+  await assert.rejects(resolveTab(other.data.id, scope), /not in your session/);
+  assert.equal((await resolveTab(other.data.id, null)).id, other.data.id);
+});

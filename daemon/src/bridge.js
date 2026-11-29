@@ -47,21 +47,25 @@ export class Bridge {
       // Single active extension connection: newest wins.
       if (this.ext && this.ext !== ws) {
         this.logger.log("[bridge] replacing existing extension connection");
+        this.#failAllPending(new Error("TaskWindow extension connection changed"));
         try {
           this.ext.close(4000, "superseded by a new extension connection");
         } catch {}
       }
       this.ext = ws;
+      this.connectionId = randomUUID();
+      this.lastHello = null;
       this.lastExtMessage = Date.now();
 
       ws.on("message", (raw) => this.#onMessage(ws, raw));
       ws.on("close", () => {
         if (this.ext === ws) {
           this.ext = null;
+          this.connectionId = null;
           this.lastHello = null;
           this.logger.log("[bridge] extension disconnected");
+          this.#failAllPending(new Error("TaskWindow extension disconnected"));
         }
-        this.#failAllPending(new Error("TaskWindow extension disconnected"));
       });
       ws.on("error", () => {});
     });
@@ -133,7 +137,8 @@ export class Bridge {
     } catch {
       return;
     }
-    if (ws === this.ext) this.lastExtMessage = Date.now();
+    if (ws !== this.ext) return;
+    this.lastExtMessage = Date.now();
     switch (msg.type) {
       case "hello":
         this.lastHello = msg;

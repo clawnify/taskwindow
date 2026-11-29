@@ -77,7 +77,15 @@ function bounded(promise, what) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function policyAllowsAll() {
+// Chrome groups are editable by the person. Shared clients own only the
+// tabs they opened during this extension worker's lifetime.
+const scopedOwners = new Map();
+function ownsTab(token, tab) {
+  return !token?.startsWith("scoped:") || scopedOwners.get(tab.id) === token;
+}
+
+async function policyAllowsAll(sessionToken) {
+  if (sessionToken?.startsWith("scoped:")) return false;
   const stored = await chrome.storage.local.get(ALLOW_ALL_KEY);
   return stored[ALLOW_ALL_KEY] === true;
 }
@@ -311,12 +319,15 @@ async function touchGroupOfTab(tab) {
 }
 
 async function assertAllowedTab(tab, sessionToken) {
-  await touchGroupOfTab(tab);
-  if (await policyAllowsAll()) return;
+  if (await policyAllowsAll(sessionToken)) {
+    await touchGroupOfTab(tab);
+    return;
+  }
   const token = normalizeToken(sessionToken);
   if (token == null) throw new Error(NEED_SESSION);
   const { ids } = await allowedGroupIds(token);
   if (!ids.includes(tab.groupId)) throw deniedError(tab.id);
+  await touchGroupOfTab(tab);
 }
 
 /**
@@ -330,6 +341,10 @@ async function assertAllowedTab(tab, sessionToken) {
  */
 export async function resolveTab(tabId, sessionToken, { allowDialog = false, allowExtensionPage = false } = {}) {
   const tab = await findTab(tabId, sessionToken);
+  if (!ownsTab(sessionToken, tab)) throw deniedError(tab.id);
+  if (sessionToken?.startsWith("scoped:") && !allowExtensionPage && !/^https?:/i.test(tab.url || tab.pendingUrl || "")) {
+    throw new Error("Shared sessions can act on HTTP and HTTPS pages only");
+  }
   if (!allowExtensionPage) refuseExtensionPage(tab);
   if (!allowDialog) assertNoDialog(tab.id);
   return tab;
@@ -345,7 +360,7 @@ async function findTab(tabId, sessionToken) {
       // Under the default policy a missing tab and someone else's tab must look
       // identical, or the difference between the two errors reveals which ids
       // are live. With allowAllTabs there is nothing to hide, so say it plainly.
-      if (!(await policyAllowsAll())) throw deniedError(tabId);
+      if (!(await policyAllowsAll(token))) throw deniedError(tabId);
       throw err;
     }
     await assertAllowedTab(tab, token);
@@ -354,7 +369,7 @@ async function findTab(tabId, sessionToken) {
   // Default target: the active tab of this session's current-task group, then
   // its other groups, then (if the user widened the policy) the active tab.
   if (token == null) {
-    if (await policyAllowsAll()) {
+    if (await policyAllowsAll(token)) {
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (active) return active;
     }
@@ -368,7 +383,7 @@ async function findTab(tabId, sessionToken) {
     if (!candidates.some((c) => c.groupId === entry.groupId)) candidates.push({ name, groupId: entry.groupId });
   }
   for (const { name, groupId } of candidates) {
-    const groupTabs = await chrome.tabs.query({ groupId });
+    const groupTabs = (await chrome.tabs.query({ groupId })).filter((t) => ownsTab(token, t));
     const active = groupTabs.find((t) => t.active);
     if (active) {
       await touchGroup(token, name);
@@ -379,7 +394,7 @@ async function findTab(tabId, sessionToken) {
       return groupTabs[groupTabs.length - 1];
     }
   }
-  if (await policyAllowsAll()) {
+  if (await policyAllowsAll(token)) {
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (active) return active;
   }
@@ -566,11 +581,11 @@ export async function reapIdleGroups() {
     const all = await agentGroups();
     const now = Date.now();
     let reaped = 0;
-    for (const session of Object.values(all)) {
+    for (const [token, session] of Object.entries(all)) {
       for (const [name, entry] of Object.entries(session)) {
         let groupTabs = [];
         try {
-          groupTabs = await chrome.tabs.query({ groupId: entry.groupId });
+          groupTabs = (await chrome.tabs.query({ groupId: entry.groupId })).filter((t) => ownsTab(token, t));
         } catch {
           delete session[name];
           continue;
@@ -597,6 +612,7 @@ export async function reapIdleGroups() {
 }
 
 export function initGroupReaper() {
+  chrome.tabs.onRemoved.addListener((id) => scopedOwners.delete(id));
   chrome.alarms.create(REAP_ALARM, { periodInMinutes: 5 });
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === REAP_ALARM) reapIdleGroups().catch(() => {});
@@ -607,16 +623,17 @@ export { ensureTaskGroup, currentTaskName, normalizeToken };
 
 export async function tabsList({ sessionToken } = {}) {
   const token = normalizeToken(sessionToken);
-  const allowAll = await policyAllowsAll();
+  const allowAll = await policyAllowsAll(token);
   if (!allowAll && token == null) throw new Error(NEED_SESSION);
 
   const { ids, map } = await allowedGroupIds(token);
-  const tabs = allowAll
+  const visible = allowAll
     ? await chrome.tabs.query({})
     : ids.length
       ? (await Promise.all(ids.map((gid) => chrome.tabs.query({ groupId: gid })))).flat()
       : [];
 
+  const tabs = visible.filter((tab) => ownsTab(token, tab));
   const titleFor = (t) => {
     if (allowAll && t.groupId == null) return "";
     const entry = Object.entries(map).find(([, e]) => e.groupId === t.groupId);
@@ -904,6 +921,7 @@ async function openInTaskGroup({ url, taskUsed, token, longRunning, render }) {
     await chrome.tabs.remove(tab.id).catch(() => {});
     throw new Error(`could not put the new tab in the "${taskUsed}" group (${err.message}); closed it again — retry`);
   }
+  if (token.startsWith("scoped:")) scopedOwners.set(tab.id, token);
   const timing = { createMs: createdAt - startedAt, groupMs: Date.now() - createdAt };
 
   // Agents open the same page again when they've lost track of the tab they
