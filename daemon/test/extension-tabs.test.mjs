@@ -607,5 +607,8 @@ test("remote scoped sessions stay inside their groups while local All tabs is en
   const mine = await tabsCreate({ url: "https://mine.example", task: "Mine", longRunning: false, sessionToken: scope });
   assert.deepEqual((await tabsList({ sessionToken: scope })).data.map(t => t.id), [mine.data.id]);
   await assert.rejects(resolveTab(other.data.id, scope), /not in your session/);
+  await chrome.tabs.group({ tabIds: [other.data.id], groupId: mine.data.groupId });
+  assert.deepEqual((await tabsList({ sessionToken: scope })).data.map(t => t.id), [mine.data.id]);
+  await assert.rejects(resolveTab(other.data.id, scope), /not in your session/);
   assert.equal((await resolveTab(other.data.id, null)).id, other.data.id);
 });

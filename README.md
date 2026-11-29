@@ -92,7 +92,9 @@ A local broker such as Ateam can keep that bearer on the browser host and use
 each grant and stop forwarding when it ends. The scoped endpoint lists single
 tab operations and binds every call to the session’s own Chrome group, even
 when **All tabs** is enabled. Check `scopedSessions` on `/health` to confirm
-both the daemon and the connected extension support it.
+both the daemon and the connected extension support it. Bind consent to that
+Chrome connection by retaining its `scopedConnectionId` and sending it as
+`X-TaskWindow-Connection` on each call. A changed connection requires new consent.
 
 ## What the agent gets
 

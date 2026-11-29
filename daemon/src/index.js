@@ -552,6 +552,7 @@ const server = http.createServer(async (req, res) => {
       latestVersion: updates.latest,
       extensionConnected: bridge.connected,
       scopedSessions: bridge.connected && bridge.lastHello?.scopedSessions === true,
+      scopedConnectionId: bridge.connected ? bridge.connectionId : null,
       extensionVersion: bridge.lastHello?.version || null,
       extensionId: bridge.lastHello?.id || null,
       port: config.port,
@@ -653,6 +654,11 @@ const server = http.createServer(async (req, res) => {
       }
       if (session && Array.isArray(body)) {
         sendJson(res, 400, { error: "Send one browser operation per request" });
+        return;
+      }
+      const connection = req.headers["x-taskwindow-connection"];
+      if (session && connection !== undefined && connection !== bridge.connectionId) {
+        sendJson(res, 409, { error: "The Chrome connection changed. Request approval again." });
         return;
       }
       await handleMcp(req, res, body, session ? "scoped:" + session[1] : null);

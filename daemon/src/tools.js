@@ -518,6 +518,7 @@ const SESSION_TOOLS = new Set([
 ]);
 
 export function registerTools(server, { bridge, version, updates = null, logger = console, scope = null }) {
+  const connection = bridge.connectionId;
   const notice = () =>
     updates?.notice({
       extensionVersion: bridge.lastHello?.version || null,
@@ -569,6 +570,7 @@ export function registerTools(server, { bridge, version, updates = null, logger 
           if (def.name === "computer" && args.action === "idle") {
             throw new Error("Send one browser action at a time in a shared session");
           }
+          if (connection !== bridge.connectionId) throw new Error("The Chrome connection changed. Request approval again.");
           const result = await bridge.sendTool("session_tool", { name: def.name, args, scope }, def.timeoutMs);
           if (def.name === "tabs_create") {
             return toMcpResult({ text: `opened tab ${result.data.id} in this session` });
