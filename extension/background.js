@@ -37,6 +37,15 @@ const HANDLERS = {
 };
 
 async function dispatchTool(tool, params) {
+  // Distinct wire method: an older extension must reject scoped calls, even
+  // if it would accept the same tool with the user's global All tabs setting.
+  if (tool === "session_tool") {
+    const { name, args, scope } = params;
+    if (!/^scoped:[0-9a-f-]{36}$/.test(scope) || !Object.hasOwn(HANDLERS, name)) {
+      throw new Error("Invalid scoped browser call");
+    }
+    return HANDLERS[name]({ ...args, sessionToken: scope, human: false });
+  }
   const handler = HANDLERS[tool];
   if (!handler) throw new Error(`Unknown tool "${tool}"`);
   return handler(params || {});

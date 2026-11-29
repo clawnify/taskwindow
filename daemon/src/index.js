@@ -551,6 +551,7 @@ const server = http.createServer(async (req, res) => {
       version: VERSION,
       latestVersion: updates.latest,
       extensionConnected: bridge.connected,
+      scopedSessions: bridge.connected && bridge.lastHello?.scopedSessions === true,
       extensionVersion: bridge.lastHello?.version || null,
       extensionId: bridge.lastHello?.id || null,
       port: config.port,
@@ -626,7 +627,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (url.pathname === "/mcp") {
+  const session = /^\/mcp\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(url.pathname);
+  if (url.pathname === "/mcp" || session) {
     const auth = req.headers.authorization || "";
     if (auth !== `Bearer ${config.token}`) {
       sendJson(res, 401, { error: "invalid or missing bearer token" });
@@ -649,7 +651,11 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "invalid JSON body" });
         return;
       }
-      await handleMcp(req, res, body);
+      if (session && Array.isArray(body)) {
+        sendJson(res, 400, { error: "Send one browser operation per request" });
+        return;
+      }
+      await handleMcp(req, res, body, session ? "scoped:" + session[1] : null);
     } catch (err) {
       if (!res.headersSent) sendJson(res, 500, { error: err.message });
       else res.end();

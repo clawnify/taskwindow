@@ -510,14 +510,28 @@ function toMcpResult(result) {
   return { content };
 }
 
-export function registerTools(server, { bridge, version, updates = null, logger = console }) {
+// Only single, tab-scoped operations. Shortcuts and batches schedule subsequent
+// operations beyond the authorizing client's per-request revocation check.
+const SESSION_TOOLS = new Set([
+  "tabs_create", "tabs_list", "tabs_close", "navigate", "reload", "read_page",
+  "find", "get_page_text", "form_input", "computer", "dialog",
+]);
+
+export function registerTools(server, { bridge, version, updates = null, logger = console, scope = null }) {
   const notice = () =>
     updates?.notice({
       extensionVersion: bridge.lastHello?.version || null,
       extensionStore: bridge.lastHello?.id === STORE_EXTENSION_ID,
     }) ?? null;
   for (const def of toolDefs) {
-    server.registerTool(def.name, { description: def.description, inputSchema: def.inputSchema }, async (args) => {
+    if (scope && !SESSION_TOOLS.has(def.name)) continue;
+    const inputSchema = { ...def.inputSchema };
+    if (scope) {
+      delete inputSchema.sessionToken;
+      delete inputSchema.save_to_disk;
+      delete inputSchema.human;
+    }
+    server.registerTool(def.name, { description: def.description, inputSchema }, async (args) => {
       try {
         // The sessionToken is stated once, in the first tabs_create result, and
         // the session it names is meant to run for a whole job — so it is
@@ -547,6 +561,19 @@ export function registerTools(server, { bridge, version, updates = null, logger 
               update: notice(),
             },
           });
+        }
+        if (scope) {
+          if (args.url !== undefined && !["https:", "http:"].includes(new URL(args.url).protocol)) {
+            throw new Error("Shared sessions can open HTTP and HTTPS pages only");
+          }
+          if (def.name === "computer" && args.action === "idle") {
+            throw new Error("Send one browser action at a time in a shared session");
+          }
+          const result = await bridge.sendTool("session_tool", { name: def.name, args, scope }, def.timeoutMs);
+          if (def.name === "tabs_create") {
+            return toMcpResult({ text: `opened tab ${result.data.id} in this session` });
+          }
+          return toMcpResult(result);
         }
         if (def.name === "browser_batch") return echoSession(await runBatch(args, bridge, logger));
         // save_to_disk is a daemon-side concern: the extension has no disk

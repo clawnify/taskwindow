@@ -87,6 +87,13 @@ too. Loaded unpacked before the store listing existed? Remove that copy in
 taking the daemon connection from each other. For another MCP client, connect to `http://127.0.0.1:9377/mcp` with
 `Authorization: Bearer <token>`; the token is stored in `~/.taskwindow/token`.
 
+A local broker such as Ateam can keep that bearer on the browser host and use
+`/mcp/session/<uuid>` for a single approved session. Choose a fresh UUID for
+each grant and stop forwarding when it ends. The scoped endpoint lists single
+tab operations and binds every call to the session’s own Chrome group, even
+when **All tabs** is enabled. Check `scopedSessions` on `/health` to confirm
+both the daemon and the connected extension support it.
+
 ## What the agent gets
 
 | Area | Tools |

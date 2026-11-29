@@ -77,7 +77,8 @@ function bounded(promise, what) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function policyAllowsAll() {
+async function policyAllowsAll(sessionToken) {
+  if (sessionToken?.startsWith("scoped:")) return false;
   const stored = await chrome.storage.local.get(ALLOW_ALL_KEY);
   return stored[ALLOW_ALL_KEY] === true;
 }
@@ -311,12 +312,15 @@ async function touchGroupOfTab(tab) {
 }
 
 async function assertAllowedTab(tab, sessionToken) {
-  await touchGroupOfTab(tab);
-  if (await policyAllowsAll()) return;
+  if (await policyAllowsAll(sessionToken)) {
+    await touchGroupOfTab(tab);
+    return;
+  }
   const token = normalizeToken(sessionToken);
   if (token == null) throw new Error(NEED_SESSION);
   const { ids } = await allowedGroupIds(token);
   if (!ids.includes(tab.groupId)) throw deniedError(tab.id);
+  await touchGroupOfTab(tab);
 }
 
 /**
@@ -330,6 +334,9 @@ async function assertAllowedTab(tab, sessionToken) {
  */
 export async function resolveTab(tabId, sessionToken, { allowDialog = false, allowExtensionPage = false } = {}) {
   const tab = await findTab(tabId, sessionToken);
+  if (sessionToken?.startsWith("scoped:") && !allowExtensionPage && !/^https?:/i.test(tab.url || tab.pendingUrl || "")) {
+    throw new Error("Shared sessions can act on HTTP and HTTPS pages only");
+  }
   if (!allowExtensionPage) refuseExtensionPage(tab);
   if (!allowDialog) assertNoDialog(tab.id);
   return tab;
@@ -345,7 +352,7 @@ async function findTab(tabId, sessionToken) {
       // Under the default policy a missing tab and someone else's tab must look
       // identical, or the difference between the two errors reveals which ids
       // are live. With allowAllTabs there is nothing to hide, so say it plainly.
-      if (!(await policyAllowsAll())) throw deniedError(tabId);
+      if (!(await policyAllowsAll(token))) throw deniedError(tabId);
       throw err;
     }
     await assertAllowedTab(tab, token);
@@ -354,7 +361,7 @@ async function findTab(tabId, sessionToken) {
   // Default target: the active tab of this session's current-task group, then
   // its other groups, then (if the user widened the policy) the active tab.
   if (token == null) {
-    if (await policyAllowsAll()) {
+    if (await policyAllowsAll(token)) {
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (active) return active;
     }
@@ -379,7 +386,7 @@ async function findTab(tabId, sessionToken) {
       return groupTabs[groupTabs.length - 1];
     }
   }
-  if (await policyAllowsAll()) {
+  if (await policyAllowsAll(token)) {
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (active) return active;
   }
@@ -607,7 +614,7 @@ export { ensureTaskGroup, currentTaskName, normalizeToken };
 
 export async function tabsList({ sessionToken } = {}) {
   const token = normalizeToken(sessionToken);
-  const allowAll = await policyAllowsAll();
+  const allowAll = await policyAllowsAll(token);
   if (!allowAll && token == null) throw new Error(NEED_SESSION);
 
   const { ids, map } = await allowedGroupIds(token);

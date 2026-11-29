@@ -117,6 +117,16 @@ try {
     }
   }
 
+  const scopedBatch = await fetch(`http://127.0.0.1:${PORT}/mcp/session/12345678-1234-4321-8765-123456789abc`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/list" }]),
+  });
+  if (scopedBatch.status !== 400 || !(await scopedBatch.json()).error?.includes("one browser operation")) {
+    throw new Error("A scoped endpoint must refuse JSON-RPC batches");
+  }
+  console.log("  ok - a scoped endpoint refuses batched requests");
+
   console.log("=== negative suite (flaky extension) ===");
   // Start an extension that fails every call: errors must surface as isError.
   flaky = run(process.execPath, [join(here, "fake-extension.js"), String(PORT), TOKEN, "flaky"]);
