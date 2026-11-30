@@ -3,6 +3,18 @@
 The section matching a release tag becomes that release's notes on GitHub, so
 write these for users. Add the version's section before tagging.
 
+## 0.2.21
+
+### Added
+
+**Share Chrome with one approved Ateam task session.** A paired box can use
+accounts signed in to your Chrome profile through tabs opened by that session.
+Personal tabs and other sessions’ tabs stay private, including when **All tabs**
+is enabled. Changing the Chrome connection requires fresh approval.
+
+Update the TaskWindow daemon and the Chrome extension to 0.2.21 to use
+**This Mac** in Ateam’s shared browser picker.
+
 ## 0.2.20
 
 ### Security
