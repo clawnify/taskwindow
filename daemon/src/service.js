@@ -4,8 +4,8 @@
  * gets manual instructions.
  */
 import { homedir, platform, userInfo } from "node:os";
-import { join } from "node:path";
-import { chmodSync, existsSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { chmodSync, existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { execFileSync, execSync } from "node:child_process";
 
 const LABEL = "com.clawnify.taskwindow";
@@ -41,6 +41,58 @@ export function systemUnitPath(dirs = SYSTEM_UNIT_DIRS) {
 
 export function systemUnitMessage(path) {
   return `this daemon is run by the system unit ${path}. Update the package as root, then: sudo systemctl restart taskwindow`;
+}
+
+const MANAGED_FILE = "managed";
+
+/**
+ * An installer that owns this TaskWindow (Ateam's box browser, for one) leaves
+ * a `managed` file in the TaskWindow dir saying how to update it. Its daemon
+ * runs from that installer's service and prefix, so `update` or a login service
+ * from here would plant a second copy that nothing runs and a unit for a second
+ * daemon. Returns the file's first line for the refusal, or null without one.
+ */
+export function managedNotice(dir) {
+  let text = "";
+  try {
+    text = readFileSync(join(dir, MANAGED_FILE), "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+  }
+  // Agents read it: one printable line, bounded.
+  const line = text
+    .split("\n")
+    .map((l) => l.replace(/[\u0000-\u001f\u007f]/g, "").trim())
+    .find(Boolean);
+  return (line || "another installer manages this TaskWindow").slice(0, 300);
+}
+
+export function assertNotManaged(dir) {
+  const notice = managedNotice(dir);
+  if (notice) throw new Error(`another installer manages this TaskWindow, so it is not changed from here. ${notice}`);
+}
+
+/**
+ * The global npm install the CLI at `self` runs from: its prefix and the npm
+ * that owns it. `npm install -g` with the npm on PATH can belong to another
+ * Node (nvm, Homebrew, /usr/local) and would plant a second copy (the
+ * shadowing problem), so updates target the prefix these files live under.
+ * A global install is <prefix>/lib/node_modules on macOS and Linux, and
+ * <prefix>/node_modules on Windows. Anything else is a local install (a
+ * project's node_modules, an npx cache, another installer's prefix), where
+ * `npm install -g --prefix` would add a copy under lib/ that nothing runs.
+ */
+export function owningInstall(self, { os = platform(), execPath = process.execPath } = {}) {
+  const pkgRoot = dirname(dirname(self)); // <prefix>/lib/node_modules/taskwindow
+  const nodeModules = dirname(pkgRoot);
+  const above = dirname(nodeModules);
+  const lib = basename(above) === "lib";
+  if (basename(nodeModules) !== "node_modules" || basename(pkgRoot) !== "taskwindow" || (!lib && os !== "win32")) {
+    throw new Error(`this taskwindow (${self}) is not a global npm install — update it the way you installed it`);
+  }
+  const prefix = lib ? dirname(above) : above;
+  const npm = [join(prefix, "bin", "npm"), join(dirname(execPath), "npm")].find((p) => existsSync(p)) || "npm";
+  return { prefix, npm };
 }
 
 function nodePath() {

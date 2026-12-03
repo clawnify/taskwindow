@@ -3,6 +3,24 @@
 The section matching a release tag becomes that release's notes on GitHub, so
 write these for users. Add the version's section before tagging.
 
+## 0.2.22
+
+### Fixed
+
+**`taskwindow update` leaves a managed install alone.** An installer that runs
+TaskWindow for you, such as Ateam on a box, leaves a `managed` file in
+`~/.taskwindow` saying how to update it. `taskwindow update`, and an install
+that would set up the login service, now stop and print that line. Before, on
+such a box, `update` installed a second copy that the running daemon never
+used and wrote a login service the box could not start.
+
+**`taskwindow update` only updates a global install.** On a copy in a
+project's `node_modules`, an npx cache or another installer's folder, it says
+to update it the way it was installed, instead of adding a global copy under
+that folder that nothing runs.
+
+Only the daemon changed. The Chrome extension needs no update.
+
 ## 0.2.21
 
 ### Added
