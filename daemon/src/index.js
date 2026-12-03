@@ -2,7 +2,7 @@
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { loadConfig } from "./config.js";
 import { Bridge } from "./bridge.js";
@@ -17,6 +17,8 @@ import {
   removeExtensionBootstrap,
   systemUnitPath,
   systemUnitMessage,
+  assertNotManaged,
+  owningInstall,
 } from "./service.js";
 import { PairingManager } from "./pairing.js";
 import { STORE_EXTENSION_ID, STORE_LISTING_URL, STORE_ORIGIN } from "./store.js";
@@ -164,6 +166,7 @@ async function ensureDaemon(config, { forceInstall = false, allowInstall = true 
     if (current) return current;
     throw new Error("the daemon is not running; re-run without --no-service");
   }
+  assertNotManaged(config.dir);
   installService(fileURLToPath(new URL("./index.js", import.meta.url)));
   const health = await waitForDaemon(config.port);
   if (!health) throw new Error(`daemon did not become ready on port ${config.port}`);
@@ -333,25 +336,6 @@ async function runDoctor(config) {
   return !!health && health.extensionConnected === true;
 }
 
-/**
- * The global npm install this CLI runs from: its prefix and the npm that owns
- * it. `npm install -g` with the npm on PATH can belong to another Node (nvm,
- * Homebrew, /usr/local) and would plant a second copy — the shadowing problem
- * — so updates target the prefix these files live under.
- */
-function owningInstall() {
-  const self = realpathSync(process.argv[1]); // <prefix>/lib/node_modules/taskwindow/src/index.js
-  const pkgRoot = dirname(dirname(self));
-  const nodeModules = dirname(pkgRoot);
-  if (basename(nodeModules) !== "node_modules" || basename(pkgRoot) !== "taskwindow") {
-    throw new Error(`this taskwindow (${self}) is not a global npm install — update it the way you installed it`);
-  }
-  let prefix = dirname(nodeModules);
-  if (basename(prefix) === "lib") prefix = dirname(prefix);
-  const npm = [join(prefix, "bin", "npm"), join(dirname(process.execPath), "npm")].find((p) => existsSync(p)) || "npm";
-  return { prefix, npm };
-}
-
 function printManualReload() {
   console.log("[taskwindow] the extension could not reload itself — in Chrome open chrome://extensions and click reload on TaskWindow");
 }
@@ -371,6 +355,7 @@ async function runUpdate(config, flags) {
   const extFlag = flags.indexOf("--extension");
   const zipArg = extFlag !== -1 && flags[extFlag + 1] && !flags[extFlag + 1].startsWith("--") ? flags[extFlag + 1] : null;
 
+  assertNotManaged(config.dir);
   const managed = systemUnitPath();
   if (managed) throw new Error(systemUnitMessage(managed));
 
@@ -383,7 +368,7 @@ async function runUpdate(config, flags) {
       console.log(`[taskwindow] couldn't reach the npm registry (${err.message}) — refreshing the local install only`);
     }
     if (latest && isNewer(latest, VERSION)) {
-      const { prefix, npm } = owningInstall();
+      const { prefix, npm } = owningInstall(realpathSync(process.argv[1]));
       console.log(`[taskwindow] updating v${VERSION} → v${latest} (${prefix})`);
       execFileSync(npm, ["install", "-g", "--prefix", prefix, `taskwindow@${latest}`], { stdio: "inherit" });
       const rest = ["update", "--stage2", ...flags.filter((f) => f !== "--force" || force)];

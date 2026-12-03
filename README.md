@@ -77,6 +77,13 @@ When a newer release exists, agents are told once per session (in the
 package's latest version at most once a day; create `~/.taskwindow/no-update-check`
 to turn that off.
 
+An installer that manages TaskWindow for you, such as Ateam on a box, leaves a
+`managed` file in `~/.taskwindow` saying how to update it. `taskwindow update`
+and the login-service install stop there and print that line, rather than
+installing a copy beside the managed one. `taskwindow update` also stops on a
+local npm install (a project's `node_modules`, an npx cache): update those the
+way you installed them.
+
 Use `taskwindow install --no-extension` to install only the daemon and selected
 agents. Developing the extension? `taskwindow install --extension <zip>` unpacks
 a build into the `TaskWindow Extension` folder in your home directory for
