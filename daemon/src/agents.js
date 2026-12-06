@@ -74,7 +74,10 @@ export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = com
   // OpenClaw writes plain JSON; a hand-edited JSON5 file reads as unconfigured.
   const openClaw = readJson(openClawConfigPath(homeDir, env));
   const antigravity = readJson(antigravityPath);
-  const antigravityServer = antigravity.mcpServers?.taskwindow;
+  const antigravityServer =
+    antigravity && typeof antigravity === "object" && !Array.isArray(antigravity)
+      ? antigravity.mcpServers?.taskwindow
+      : null;
   let codex = "";
   try {
     codex = readFileSync(codexPath, "utf8");
@@ -119,7 +122,12 @@ export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = com
         existsSync(join(homeDir, ".gemini", "config")) ||
         existsSync(join(homeDir, ".gemini", "antigravity")) ||
         existsSync(join(homeDir, ".gemini", "antigravity-cli")),
-      configured: Boolean(antigravityServer && antigravityServer.disabled !== true),
+      configured: Boolean(
+        antigravityServer &&
+        typeof antigravityServer === "object" &&
+        !Array.isArray(antigravityServer) &&
+        antigravityServer.disabled !== true
+      ),
     },
   ];
 }
@@ -271,17 +279,21 @@ export function registerAntigravity({ port, token }, { homeDir = homedir() } = {
       }
     }
   }
-  cfg.mcpServers = cfg.mcpServers && typeof cfg.mcpServers === "object" && !Array.isArray(cfg.mcpServers)
-    ? cfg.mcpServers
-    : {};
+  if (cfg.mcpServers === undefined) {
+    cfg.mcpServers = {};
+  } else if (!cfg.mcpServers || typeof cfg.mcpServers !== "object" || Array.isArray(cfg.mcpServers)) {
+    throw new Error(`Antigravity registration failed (${path} has an invalid mcpServers field)`);
+  }
   cfg.mcpServers.taskwindow = {
     serverUrl: `http://127.0.0.1:${port}/mcp`,
     headers: { Authorization: `Bearer ${token}` },
     disabled: false,
   };
   mkdirSync(dirname(path), { recursive: true });
+  // Restrict an existing file before writing the bearer token; writeFileSync's
+  // mode option only applies when creating a new file.
+  if (existsSync(path)) chmodSync(path, 0o600);
   writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(path, 0o600);
   console.log(`[taskwindow] registered in Antigravity (${path})`);
 }
 

@@ -324,7 +324,7 @@ test("Antigravity registration writes mcp_config.json with 0600 permissions and 
   }
 });
 
-test("Antigravity registration refuses to overwrite invalid mcp_config.json", () => {
+test("Antigravity registration refuses to overwrite invalid mcp_config.json or malformed mcpServers", () => {
   const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
   const configPath = join(homeDir, ".gemini", "config", "mcp_config.json");
   try {
@@ -335,6 +335,18 @@ test("Antigravity registration refuses to overwrite invalid mcp_config.json", ()
       /not valid JSON/
     );
     assert.equal(readFileSync(configPath, "utf8"), "{not-json");
+
+    writeFileSync(configPath, '{"mcpServers": []}\n');
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /invalid mcpServers/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), '{"mcpServers": []}\n');
+
+    writeFileSync(configPath, "null\n");
+    const antigravity = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.equal(antigravity.configured, false);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }
