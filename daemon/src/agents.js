@@ -9,8 +9,8 @@
  * Registered only when selected in the installer or explicitly requested.
  */
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync, statSync, renameSync, realpathSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { existsSync, lstatSync, readlinkSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync, statSync, renameSync, realpathSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
@@ -147,9 +147,24 @@ function readAntigravityConfig(path) {
   }
 }
 
+function resolveConfigTarget(path) {
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink()) {
+      try {
+        return realpathSync(path);
+      } catch {
+        // Dangling symlink: write to the intended target so the link stays intact.
+        return resolve(dirname(path), readlinkSync(path));
+      }
+    }
+  } catch {}
+  return path;
+}
+
 function writeJsonAtomic(path, data, mode = 0o600) {
-  // Follow an existing symlink so dotfiles-managed configs stay linked.
-  const target = existsSync(path) ? realpathSync(path) : path;
+  // Follow existing (and dangling) symlinks so dotfiles-managed configs stay linked.
+  const target = resolveConfigTarget(path);
   const dir = dirname(target);
   mkdirSync(dir, { recursive: true });
   const tmpPath = join(dir, `.mcp_config.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
@@ -222,7 +237,11 @@ export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = com
         existsSync(join(homeDir, ".gemini", "config")) ||
         existsSync(join(homeDir, ".gemini", "antigravity")) ||
         existsSync(join(homeDir, ".gemini", "antigravity-cli")),
-      configured: Boolean(isPlainObject(antigravityServer) && antigravityServer.disabled !== true),
+      configured: Boolean(
+        isPlainObject(antigravityServer) &&
+        antigravityServer.disabled !== true &&
+        (antigravityServer.serverUrl || antigravityServer.url || antigravityServer.command)
+      ),
     },
   ];
 }
@@ -398,8 +417,9 @@ export function registerAntigravity({ port, token }, { homeDir = homedir() } = {
 }
 
 export function unregisterAntigravity({ homeDir = homedir() } = {}) {
+  const path = antigravityConfigPath(homeDir);
+  if (!existsSync(path)) return;
   try {
-    const path = antigravityConfigPath(homeDir);
     const raw = readFileSync(path, "utf8").replace(/^\uFEFF/, "").trim();
     if (!raw) return;
     const cfg = parseJsonc(raw);
@@ -409,7 +429,9 @@ export function unregisterAntigravity({ homeDir = homedir() } = {}) {
       writeJsonAtomic(path, cfg, mode);
       console.log("[taskwindow] removed from Antigravity");
     }
-  } catch {}
+  } catch (err) {
+    console.warn(`[taskwindow] could not remove from Antigravity (${path}): ${err.message}`);
+  }
 }
 
 export function unregisterAgents({ port }) {
