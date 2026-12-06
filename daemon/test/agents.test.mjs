@@ -1,14 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync, statSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync, statSync, existsSync, symlinkSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   addCodexAuthorization,
   codexConfigHasTaskWindow,
   inspectAgents,
+  registerAntigravity,
   registerCodex,
   registerOpenClaw,
+  unregisterAntigravity,
 } from "../src/agents.js";
 
 test("Codex detection and configuration are reported independently", () => {
@@ -236,4 +238,171 @@ test("a missing OpenClaw CLI says how to fix it", () => {
     () => registerOpenClaw({ port: 9377, token: "secret" }, { execFile }),
     /install the OpenClaw CLI/
   );
+});
+
+test("Antigravity detection covers CLI and config dirs without false positives on Gemini CLI", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  try {
+    mkdirSync(join(homeDir, ".gemini"));
+    writeFileSync(join(homeDir, ".gemini", "settings.json"), "{}\n");
+    const geminiOnly = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.deepEqual(geminiOnly, {
+      id: "antigravity",
+      label: "Antigravity",
+      detected: false,
+      configured: false,
+    });
+
+    const withAgy = inspectAgents({ homeDir, hasCommand: (cmd) => cmd === "agy" })
+      .find((agent) => agent.id === "antigravity");
+    assert.equal(withAgy.detected, true);
+    assert.equal(withAgy.configured, false);
+
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(
+      join(homeDir, ".gemini", "config", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { taskwindow: { serverUrl: "http://127.0.0.1:9377/mcp", disabled: true } } })
+    );
+    const disabled = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.deepEqual(disabled, {
+      id: "antigravity",
+      label: "Antigravity",
+      detected: true,
+      configured: false,
+    });
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity registration writes mcp_config.json with 0600 permissions and preserves other servers", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  const configPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  try {
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(
+      configPath,
+      "\uFEFF{\n" +
+        "  // Antigravity supports comments and trailing commas\n" +
+        "  \"mcpServers\": {\n" +
+        "    \"other\": { \"command\": \"npx\", \"args\": [\"-y\", \"other-mcp\"], /* keep */ },\n" +
+        "    \"taskwindow\": {\n" +
+        "      \"url\": \"http://127.0.0.1:9377/mcp\",\n" +
+        "      \"headers\": { \"authorization\": \"Bearer stale\", \"X-Custom\": \"keep\" },\n" +
+        "      \"enabledTools\": [\"tabs_list\", \"read_page\"],\n" +
+        "      \"timeoutSeconds\": 60,\n" +
+        "      \"disabled\": true,\n" +
+        "    },\n" +
+        "  },\n" +
+        "}\n"
+    );
+    chmodSync(configPath, 0o644);
+
+    assert.equal(
+      inspectAgents({ homeDir, hasCommand: () => false }).find((agent) => agent.id === "antigravity").configured,
+      false
+    );
+
+    registerAntigravity({ port: 9444, token: "secret-token" }, { homeDir });
+
+    const saved = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.deepEqual(saved, {
+      mcpServers: {
+        other: { command: "npx", args: ["-y", "other-mcp"] },
+        taskwindow: {
+          enabledTools: ["tabs_list", "read_page"],
+          timeoutSeconds: 60,
+          serverUrl: "http://127.0.0.1:9444/mcp",
+          headers: { "X-Custom": "keep", Authorization: "Bearer secret-token" },
+          disabled: false,
+        },
+      },
+    });
+    assert.equal(statSync(configPath).mode & 0o777, 0o600);
+
+    const antigravity = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.equal(antigravity.configured, true);
+
+    // Also verify unregisterAntigravity works on a commented JSONC file.
+    writeFileSync(
+      configPath,
+      "// user comment\n{\n  \"mcpServers\": {\n    \"other\": { \"command\": \"npx\", \"args\": [\"-y\", \"other-mcp\"], },\n    \"taskwindow\": { \"serverUrl\": \"http://127.0.0.1:9444/mcp\", },\n  },\n}\n"
+    );
+    unregisterAntigravity({ homeDir });
+    const afterUnregister = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.deepEqual(afterUnregister, {
+      mcpServers: {
+        other: { command: "npx", args: ["-y", "other-mcp"] },
+      },
+    });
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity registration refuses to overwrite invalid mcp_config.json or malformed mcpServers", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  const configPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  try {
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(configPath, "{not-json");
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /not valid JSON/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), "{not-json");
+
+    writeFileSync(configPath, '{"mcpServers": []}\n');
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /invalid mcpServers/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), '{"mcpServers": []}\n');
+
+    writeFileSync(configPath, '{"mcpServers":{,}}\n');
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /not valid JSON/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), '{"mcpServers":{,}}\n');
+
+    writeFileSync(configPath, '{"a": 1/*comment*/2}\n');
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /not valid JSON/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), '{"a": 1/*comment*/2}\n');
+
+    writeFileSync(configPath, "null\n");
+    const antigravity = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.equal(antigravity.configured, false);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity registration preserves symlinked mcp_config.json", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  const dotfilesDir = join(homeDir, "dotfiles");
+  const targetPath = join(dotfilesDir, "mcp_config.json");
+  const configPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  try {
+    mkdirSync(dotfilesDir, { recursive: true });
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(targetPath, "{}\n");
+    symlinkSync(targetPath, configPath);
+
+    registerAntigravity({ port: 9377, token: "secret" }, { homeDir });
+
+    assert.equal(lstatSync(configPath).isSymbolicLink(), true);
+    const saved = JSON.parse(readFileSync(targetPath, "utf8"));
+    assert.equal(saved.mcpServers.taskwindow.serverUrl, "http://127.0.0.1:9377/mcp");
+    assert.equal(statSync(targetPath).mode & 0o777, 0o600);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
 });

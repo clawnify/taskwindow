@@ -3,6 +3,20 @@
 The section matching a release tag becomes that release's notes on GitHub, so
 write these for users. Add the version's section before tagging.
 
+## 0.2.23
+
+### Added
+
+**Antigravity support.** `taskwindow install --antigravity` (and the
+interactive installer picker) detects Antigravity and registers TaskWindow in
+`~/.gemini/config/mcp_config.json`, which is shared by Antigravity CLI (`agy`),
+Antigravity IDE, and Antigravity 2.0, without requiring `agy` on `PATH`.
+Existing servers, per-server settings (such as `enabledTools`), symlinks, and
+JSONC comments/trailing commas are handled safely; `taskwindow doctor` reports
+status and `taskwindow uninstall` removes the entry.
+
+Only the daemon changed. The Chrome extension needs no update.
+
 ## 0.2.22
 
 ### Fixed
