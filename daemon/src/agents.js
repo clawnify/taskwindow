@@ -10,7 +10,7 @@
  */
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync, statSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync, statSync, renameSync, realpathSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
@@ -94,12 +94,14 @@ function parseJsonc(raw) {
       i += 2;
       while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
       if (i >= text.length) throw new SyntaxError("Unterminated block comment");
+      stripped += " ";
       i += 1;
     } else {
       stripped += ch;
     }
   }
   let normalized = "";
+  let prevToken = "";
   inString = false;
   escape = false;
   for (let i = 0; i < stripped.length; i++) {
@@ -108,7 +110,10 @@ function parseJsonc(raw) {
       normalized += ch;
       if (escape) escape = false;
       else if (ch === "\\") escape = true;
-      else if (ch === '"') inString = false;
+      else if (ch === '"') {
+        inString = false;
+        prevToken = '"';
+      }
       continue;
     }
     if (ch === '"') {
@@ -117,10 +122,15 @@ function parseJsonc(raw) {
     } else if (ch === ",") {
       let j = i + 1;
       while (j < stripped.length && /\s/.test(stripped[j])) j++;
-      if (stripped[j] === "}" || stripped[j] === "]") continue;
+      if ((stripped[j] === "}" || stripped[j] === "]") && prevToken && prevToken !== "{" && prevToken !== "[" && prevToken !== ",") {
+        prevToken = ",";
+        continue;
+      }
       normalized += ch;
+      prevToken = ",";
     } else {
       normalized += ch;
+      if (!/\s/.test(ch)) prevToken = ch;
     }
   }
   return JSON.parse(normalized);
@@ -138,13 +148,15 @@ function readAntigravityConfig(path) {
 }
 
 function writeJsonAtomic(path, data, mode = 0o600) {
-  const dir = dirname(path);
+  // Follow an existing symlink so dotfiles-managed configs stay linked.
+  const target = existsSync(path) ? realpathSync(path) : path;
+  const dir = dirname(target);
   mkdirSync(dir, { recursive: true });
   const tmpPath = join(dir, `.mcp_config.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   try {
     writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", { mode });
     chmodSync(tmpPath, mode);
-    renameSync(tmpPath, path);
+    renameSync(tmpPath, target);
   } catch (err) {
     rmSync(tmpPath, { force: true });
     throw err;
@@ -372,7 +384,9 @@ export function registerAntigravity({ port, token }, { homeDir = homedir() } = {
   delete existing.command;
   delete existing.args;
   delete existing.env;
-  const existingHeaders = isPlainObject(existing.headers) ? existing.headers : {};
+  const existingHeaders = isPlainObject(existing.headers)
+    ? Object.fromEntries(Object.entries(existing.headers).filter(([key]) => key.toLowerCase() !== "authorization"))
+    : {};
   cfg.mcpServers.taskwindow = {
     ...existing,
     serverUrl: `http://127.0.0.1:${port}/mcp`,

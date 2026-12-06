@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync, statSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync, statSync, existsSync, symlinkSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -290,6 +290,7 @@ test("Antigravity registration writes mcp_config.json with 0600 permissions and 
         "    \"other\": { \"command\": \"npx\", \"args\": [\"-y\", \"other-mcp\"], /* keep */ },\n" +
         "    \"taskwindow\": {\n" +
         "      \"url\": \"http://127.0.0.1:9377/mcp\",\n" +
+        "      \"headers\": { \"authorization\": \"Bearer stale\", \"X-Custom\": \"keep\" },\n" +
         "      \"enabledTools\": [\"tabs_list\", \"read_page\"],\n" +
         "      \"timeoutSeconds\": 60,\n" +
         "      \"disabled\": true,\n" +
@@ -314,7 +315,7 @@ test("Antigravity registration writes mcp_config.json with 0600 permissions and 
           enabledTools: ["tabs_list", "read_page"],
           timeoutSeconds: 60,
           serverUrl: "http://127.0.0.1:9444/mcp",
-          headers: { Authorization: "Bearer secret-token" },
+          headers: { "X-Custom": "keep", Authorization: "Bearer secret-token" },
           disabled: false,
         },
       },
@@ -361,10 +362,46 @@ test("Antigravity registration refuses to overwrite invalid mcp_config.json or m
     );
     assert.equal(readFileSync(configPath, "utf8"), '{"mcpServers": []}\n');
 
+    writeFileSync(configPath, '{"mcpServers":{,}}\n');
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /not valid JSON/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), '{"mcpServers":{,}}\n');
+
+    writeFileSync(configPath, '{"a": 1/*comment*/2}\n');
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /not valid JSON/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), '{"a": 1/*comment*/2}\n');
+
     writeFileSync(configPath, "null\n");
     const antigravity = inspectAgents({ homeDir, hasCommand: () => false })
       .find((agent) => agent.id === "antigravity");
     assert.equal(antigravity.configured, false);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity registration preserves symlinked mcp_config.json", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  const dotfilesDir = join(homeDir, "dotfiles");
+  const targetPath = join(dotfilesDir, "mcp_config.json");
+  const configPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  try {
+    mkdirSync(dotfilesDir, { recursive: true });
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(targetPath, "{}\n");
+    symlinkSync(targetPath, configPath);
+
+    registerAntigravity({ port: 9377, token: "secret" }, { homeDir });
+
+    assert.equal(lstatSync(configPath).isSymbolicLink(), true);
+    const saved = JSON.parse(readFileSync(targetPath, "utf8"));
+    assert.equal(saved.mcpServers.taskwindow.serverUrl, "http://127.0.0.1:9377/mcp");
+    assert.equal(statSync(targetPath).mode & 0o777, 0o600);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }
