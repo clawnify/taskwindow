@@ -7,8 +7,10 @@ import {
   addCodexAuthorization,
   codexConfigHasTaskWindow,
   inspectAgents,
+  registerAntigravity,
   registerCodex,
   registerOpenClaw,
+  unregisterAntigravity,
 } from "../src/agents.js";
 
 test("Codex detection and configuration are reported independently", () => {
@@ -236,4 +238,104 @@ test("a missing OpenClaw CLI says how to fix it", () => {
     () => registerOpenClaw({ port: 9377, token: "secret" }, { execFile }),
     /install the OpenClaw CLI/
   );
+});
+
+test("Antigravity detection covers CLI and config dirs without false positives on Gemini CLI", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  try {
+    mkdirSync(join(homeDir, ".gemini"));
+    writeFileSync(join(homeDir, ".gemini", "settings.json"), "{}\n");
+    const geminiOnly = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.deepEqual(geminiOnly, {
+      id: "antigravity",
+      label: "Antigravity",
+      detected: false,
+      configured: false,
+    });
+
+    const withAgy = inspectAgents({ homeDir, hasCommand: (cmd) => cmd === "agy" })
+      .find((agent) => agent.id === "antigravity");
+    assert.equal(withAgy.detected, true);
+    assert.equal(withAgy.configured, false);
+
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(
+      join(homeDir, ".gemini", "config", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { taskwindow: { serverUrl: "http://127.0.0.1:9377/mcp", disabled: true } } })
+    );
+    const disabled = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.deepEqual(disabled, {
+      id: "antigravity",
+      label: "Antigravity",
+      detected: true,
+      configured: false,
+    });
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity registration writes mcp_config.json with 0600 permissions and preserves other servers", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  const configPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  try {
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        mcpServers: {
+          other: { command: "npx", args: ["-y", "other-mcp"] },
+          taskwindow: { serverUrl: "http://127.0.0.1:9377/mcp", disabled: true },
+        },
+      })
+    );
+    chmodSync(configPath, 0o644);
+
+    registerAntigravity({ port: 9444, token: "secret-token" }, { homeDir });
+
+    const saved = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.deepEqual(saved, {
+      mcpServers: {
+        other: { command: "npx", args: ["-y", "other-mcp"] },
+        taskwindow: {
+          serverUrl: "http://127.0.0.1:9444/mcp",
+          headers: { Authorization: "Bearer secret-token" },
+          disabled: false,
+        },
+      },
+    });
+    assert.equal(statSync(configPath).mode & 0o777, 0o600);
+
+    const antigravity = inspectAgents({ homeDir, hasCommand: () => false })
+      .find((agent) => agent.id === "antigravity");
+    assert.equal(antigravity.configured, true);
+
+    unregisterAntigravity({ homeDir });
+    const afterUnregister = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.deepEqual(afterUnregister, {
+      mcpServers: {
+        other: { command: "npx", args: ["-y", "other-mcp"] },
+      },
+    });
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity registration refuses to overwrite invalid mcp_config.json", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "taskwindow-agents-"));
+  const configPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  try {
+    mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
+    writeFileSync(configPath, "{not-json");
+    assert.throws(
+      () => registerAntigravity({ port: 9377, token: "secret" }, { homeDir }),
+      /not valid JSON/
+    );
+    assert.equal(readFileSync(configPath, "utf8"), "{not-json");
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
 });

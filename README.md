@@ -9,7 +9,7 @@ already signed into — without touching the windows you're working in.
 [coding agent] --MCP--> [TaskWindow daemon] --WebSocket--> [Chrome extension] --CDP--> [your tab]
 ```
 
-Works with Claude Code, Cursor, Windsurf, Codex, OpenCode, OpenClaw, or any
+Works with Claude Code, Cursor, Windsurf, Codex, OpenCode, OpenClaw, Antigravity, or any
 client that speaks MCP over HTTP.
 
 ## Setup (5 minutes)
@@ -55,8 +55,9 @@ taskwindow install             # re-run first-time setup; reopens the store list
 taskwindow install --claude    # add Claude Code without repeating setup
 taskwindow install --codex     # add Codex without repeating setup
 taskwindow install --cursor    # add Cursor without repeating setup
-taskwindow install --opencode  # add OpenCode without repeating setup
-taskwindow install --openclaw  # add OpenClaw without repeating setup
+taskwindow install --opencode    # add OpenCode without repeating setup
+taskwindow install --openclaw    # add OpenClaw without repeating setup
+taskwindow install --antigravity # add Antigravity without repeating setup
 ```
 
 The OpenClaw option requires the `openclaw` CLI on PATH and saves the server
@@ -70,6 +71,10 @@ cannot read a file, and the token only opens the local daemon.
 The Codex option requires the `codex` CLI on PATH. It configures the shared
 user-level MCP connection; restart Codex after registration to load the tools.
 If you use `CODEX_HOME`, that directory is respected.
+
+The Antigravity option writes `~/.gemini/config/mcp_config.json`, which is
+shared by Antigravity CLI (`agy`), Antigravity IDE, and Antigravity 2.0, and
+does not require `agy` on PATH.
 
 When a newer release exists, agents are told once per session (in the
 `tabs_create` result and in `taskwindow_status`) to ask you before running

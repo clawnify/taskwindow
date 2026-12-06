@@ -3,8 +3,9 @@
  *   taskwindow install --claude   → Claude Code
  *   taskwindow install --codex    → Codex
  *   taskwindow install --cursor   → Cursor
- *   taskwindow install --opencode → OpenCode
- *   taskwindow install --openclaw → OpenClaw
+ *   taskwindow install --opencode    → OpenCode
+ *   taskwindow install --openclaw    → OpenClaw
+ *   taskwindow install --antigravity → Antigravity
  * Registered only when selected in the installer or explicitly requested.
  */
 import { homedir } from "node:os";
@@ -57,16 +58,23 @@ function openClawConfigPath(homeDir, env = process.env) {
   return join(env.OPENCLAW_STATE_DIR?.trim() || join(homeDir, ".openclaw"), "openclaw.json");
 }
 
+function antigravityConfigPath(homeDir) {
+  return join(homeDir, ".gemini", "config", "mcp_config.json");
+}
+
 export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = commandExists, env = process.env } = {}) {
   const claudePath = join(homeDir, ".claude.json");
   const codexPath = codexConfigPath(homeDir, codexHome);
   const cursorPath = join(homeDir, ".cursor", "mcp.json");
   const openCodePath = join(homeDir, ".config", "opencode", "opencode.json");
+  const antigravityPath = antigravityConfigPath(homeDir);
   const claude = readJson(claudePath);
   const cursor = readJson(cursorPath);
   const openCode = readJson(openCodePath);
   // OpenClaw writes plain JSON; a hand-edited JSON5 file reads as unconfigured.
   const openClaw = readJson(openClawConfigPath(homeDir, env));
+  const antigravity = readJson(antigravityPath);
+  const antigravityServer = antigravity.mcpServers?.taskwindow;
   let codex = "";
   try {
     codex = readFileSync(codexPath, "utf8");
@@ -101,6 +109,17 @@ export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = com
       label: "OpenClaw",
       detected: hasCommand("openclaw") || existsSync(join(homeDir, ".openclaw")),
       configured: !!openClaw.mcp?.servers?.taskwindow,
+    },
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      detected:
+        hasCommand("agy") ||
+        hasCommand("antigravity") ||
+        existsSync(join(homeDir, ".gemini", "config")) ||
+        existsSync(join(homeDir, ".gemini", "antigravity")) ||
+        existsSync(join(homeDir, ".gemini", "antigravity-cli")),
+      configured: Boolean(antigravityServer && antigravityServer.disabled !== true),
     },
   ];
 }
@@ -236,6 +255,48 @@ export function registerOpenClaw({ port, token }, { execFile = execFileSync } = 
   console.log("[taskwindow] registered in OpenClaw (mcp.servers.taskwindow) — the Gateway picks it up without a restart");
 }
 
+export function registerAntigravity({ port, token }, { homeDir = homedir() } = {}) {
+  const path = antigravityConfigPath(homeDir);
+  let cfg = {};
+  if (existsSync(path)) {
+    const raw = readFileSync(path, "utf8").trim();
+    if (raw) {
+      try {
+        cfg = JSON.parse(raw);
+      } catch {
+        throw new Error(`Antigravity registration failed (${path} is not valid JSON)`);
+      }
+      if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+        throw new Error(`Antigravity registration failed (${path} must contain a JSON object)`);
+      }
+    }
+  }
+  cfg.mcpServers = cfg.mcpServers && typeof cfg.mcpServers === "object" && !Array.isArray(cfg.mcpServers)
+    ? cfg.mcpServers
+    : {};
+  cfg.mcpServers.taskwindow = {
+    serverUrl: `http://127.0.0.1:${port}/mcp`,
+    headers: { Authorization: `Bearer ${token}` },
+    disabled: false,
+  };
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(path, 0o600);
+  console.log(`[taskwindow] registered in Antigravity (${path})`);
+}
+
+export function unregisterAntigravity({ homeDir = homedir() } = {}) {
+  try {
+    const path = antigravityConfigPath(homeDir);
+    const cfg = JSON.parse(readFileSync(path, "utf8"));
+    if (cfg.mcpServers?.taskwindow) {
+      delete cfg.mcpServers.taskwindow;
+      writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
+      console.log("[taskwindow] removed from Antigravity");
+    }
+  } catch {}
+}
+
 export function unregisterAgents({ port }) {
   try {
     execFileSync("claude", ["mcp", "remove", "taskwindow"], { stdio: "ignore" });
@@ -258,4 +319,5 @@ export function unregisterAgents({ port }) {
     execFileSync("openclaw", ["config", "unset", "mcp.servers.taskwindow"], { stdio: "ignore", timeout: 60_000 });
     console.log("[taskwindow] removed from OpenClaw");
   } catch {}
+  unregisterAntigravity();
 }
