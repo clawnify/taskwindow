@@ -284,14 +284,25 @@ test("Antigravity registration writes mcp_config.json with 0600 permissions and 
     mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
     writeFileSync(
       configPath,
-      JSON.stringify({
-        mcpServers: {
-          other: { command: "npx", args: ["-y", "other-mcp"] },
-          taskwindow: { serverUrl: "http://127.0.0.1:9377/mcp", disabled: true },
-        },
-      })
+      "\uFEFF{\n" +
+        "  // Antigravity supports comments and trailing commas\n" +
+        "  \"mcpServers\": {\n" +
+        "    \"other\": { \"command\": \"npx\", \"args\": [\"-y\", \"other-mcp\"], /* keep */ },\n" +
+        "    \"taskwindow\": {\n" +
+        "      \"url\": \"http://127.0.0.1:9377/mcp\",\n" +
+        "      \"enabledTools\": [\"tabs_list\", \"read_page\"],\n" +
+        "      \"timeoutSeconds\": 60,\n" +
+        "      \"disabled\": true,\n" +
+        "    },\n" +
+        "  },\n" +
+        "}\n"
     );
     chmodSync(configPath, 0o644);
+
+    assert.equal(
+      inspectAgents({ homeDir, hasCommand: () => false }).find((agent) => agent.id === "antigravity").configured,
+      false
+    );
 
     registerAntigravity({ port: 9444, token: "secret-token" }, { homeDir });
 
@@ -300,6 +311,8 @@ test("Antigravity registration writes mcp_config.json with 0600 permissions and 
       mcpServers: {
         other: { command: "npx", args: ["-y", "other-mcp"] },
         taskwindow: {
+          enabledTools: ["tabs_list", "read_page"],
+          timeoutSeconds: 60,
           serverUrl: "http://127.0.0.1:9444/mcp",
           headers: { Authorization: "Bearer secret-token" },
           disabled: false,
@@ -312,6 +325,11 @@ test("Antigravity registration writes mcp_config.json with 0600 permissions and 
       .find((agent) => agent.id === "antigravity");
     assert.equal(antigravity.configured, true);
 
+    // Also verify unregisterAntigravity works on a commented JSONC file.
+    writeFileSync(
+      configPath,
+      "// user comment\n{\n  \"mcpServers\": {\n    \"other\": { \"command\": \"npx\", \"args\": [\"-y\", \"other-mcp\"], },\n    \"taskwindow\": { \"serverUrl\": \"http://127.0.0.1:9444/mcp\", },\n  },\n}\n"
+    );
     unregisterAntigravity({ homeDir });
     const afterUnregister = JSON.parse(readFileSync(configPath, "utf8"));
     assert.deepEqual(afterUnregister, {

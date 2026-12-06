@@ -10,7 +10,8 @@
  */
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync, statSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync, statSync, renameSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
 function commandExists(command) {
@@ -62,6 +63,94 @@ function antigravityConfigPath(homeDir) {
   return join(homeDir, ".gemini", "config", "mcp_config.json");
 }
 
+function isPlainObject(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+// Antigravity's mcp_config.json parser accepts UTF-8 BOM, // and /* */ comments,
+// and trailing commas. Strip those outside string literals before JSON.parse.
+function parseJsonc(raw) {
+  const text = raw.replace(/^\uFEFF/, "");
+  let stripped = "";
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      stripped += ch;
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stripped += ch;
+    } else if (ch === "/" && next === "/") {
+      i += 1;
+      while (i + 1 < text.length && text[i + 1] !== "\n" && text[i + 1] !== "\r") i++;
+    } else if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      if (i >= text.length) throw new SyntaxError("Unterminated block comment");
+      i += 1;
+    } else {
+      stripped += ch;
+    }
+  }
+  let normalized = "";
+  inString = false;
+  escape = false;
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i];
+    if (inString) {
+      normalized += ch;
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      normalized += ch;
+    } else if (ch === ",") {
+      let j = i + 1;
+      while (j < stripped.length && /\s/.test(stripped[j])) j++;
+      if (stripped[j] === "}" || stripped[j] === "]") continue;
+      normalized += ch;
+    } else {
+      normalized += ch;
+    }
+  }
+  return JSON.parse(normalized);
+}
+
+function readAntigravityConfig(path) {
+  try {
+    const raw = readFileSync(path, "utf8").trim();
+    if (!raw) return {};
+    const parsed = parseJsonc(raw);
+    return isPlainObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeJsonAtomic(path, data, mode = 0o600) {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = join(dir, `.mcp_config.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", { mode });
+    chmodSync(tmpPath, mode);
+    renameSync(tmpPath, path);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
+}
+
 export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = commandExists, env = process.env } = {}) {
   const claudePath = join(homeDir, ".claude.json");
   const codexPath = codexConfigPath(homeDir, codexHome);
@@ -73,11 +162,10 @@ export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = com
   const openCode = readJson(openCodePath);
   // OpenClaw writes plain JSON; a hand-edited JSON5 file reads as unconfigured.
   const openClaw = readJson(openClawConfigPath(homeDir, env));
-  const antigravity = readJson(antigravityPath);
-  const antigravityServer =
-    antigravity && typeof antigravity === "object" && !Array.isArray(antigravity)
-      ? antigravity.mcpServers?.taskwindow
-      : null;
+  const antigravity = readAntigravityConfig(antigravityPath);
+  const antigravityServer = isPlainObject(antigravity.mcpServers)
+    ? antigravity.mcpServers.taskwindow
+    : null;
   let codex = "";
   try {
     codex = readFileSync(codexPath, "utf8");
@@ -122,12 +210,7 @@ export function inspectAgents({ homeDir = homedir(), codexHome, hasCommand = com
         existsSync(join(homeDir, ".gemini", "config")) ||
         existsSync(join(homeDir, ".gemini", "antigravity")) ||
         existsSync(join(homeDir, ".gemini", "antigravity-cli")),
-      configured: Boolean(
-        antigravityServer &&
-        typeof antigravityServer === "object" &&
-        !Array.isArray(antigravityServer) &&
-        antigravityServer.disabled !== true
-      ),
+      configured: Boolean(isPlainObject(antigravityServer) && antigravityServer.disabled !== true),
     },
   ];
 }
@@ -267,43 +350,49 @@ export function registerAntigravity({ port, token }, { homeDir = homedir() } = {
   const path = antigravityConfigPath(homeDir);
   let cfg = {};
   if (existsSync(path)) {
-    const raw = readFileSync(path, "utf8").trim();
+    const raw = readFileSync(path, "utf8").replace(/^\uFEFF/, "").trim();
     if (raw) {
       try {
-        cfg = JSON.parse(raw);
+        cfg = parseJsonc(raw);
       } catch {
         throw new Error(`Antigravity registration failed (${path} is not valid JSON)`);
       }
-      if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+      if (!isPlainObject(cfg)) {
         throw new Error(`Antigravity registration failed (${path} must contain a JSON object)`);
       }
     }
   }
   if (cfg.mcpServers === undefined) {
     cfg.mcpServers = {};
-  } else if (!cfg.mcpServers || typeof cfg.mcpServers !== "object" || Array.isArray(cfg.mcpServers)) {
+  } else if (!isPlainObject(cfg.mcpServers)) {
     throw new Error(`Antigravity registration failed (${path} has an invalid mcpServers field)`);
   }
+  const existing = isPlainObject(cfg.mcpServers.taskwindow) ? { ...cfg.mcpServers.taskwindow } : {};
+  delete existing.url;
+  delete existing.command;
+  delete existing.args;
+  delete existing.env;
+  const existingHeaders = isPlainObject(existing.headers) ? existing.headers : {};
   cfg.mcpServers.taskwindow = {
+    ...existing,
     serverUrl: `http://127.0.0.1:${port}/mcp`,
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { ...existingHeaders, Authorization: `Bearer ${token}` },
     disabled: false,
   };
-  mkdirSync(dirname(path), { recursive: true });
-  // Restrict an existing file before writing the bearer token; writeFileSync's
-  // mode option only applies when creating a new file.
-  if (existsSync(path)) chmodSync(path, 0o600);
-  writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  writeJsonAtomic(path, cfg, 0o600);
   console.log(`[taskwindow] registered in Antigravity (${path})`);
 }
 
 export function unregisterAntigravity({ homeDir = homedir() } = {}) {
   try {
     const path = antigravityConfigPath(homeDir);
-    const cfg = JSON.parse(readFileSync(path, "utf8"));
-    if (cfg.mcpServers?.taskwindow) {
+    const raw = readFileSync(path, "utf8").replace(/^\uFEFF/, "").trim();
+    if (!raw) return;
+    const cfg = parseJsonc(raw);
+    if (isPlainObject(cfg) && isPlainObject(cfg.mcpServers) && cfg.mcpServers.taskwindow) {
       delete cfg.mcpServers.taskwindow;
-      writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
+      const mode = statSync(path).mode & 0o777;
+      writeJsonAtomic(path, cfg, mode);
       console.log("[taskwindow] removed from Antigravity");
     }
   } catch {}
