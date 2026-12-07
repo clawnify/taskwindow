@@ -3,6 +3,32 @@
 The section matching a release tag becomes that release's notes on GitHub, so
 write these for users. Add the version's section before tagging.
 
+## 0.2.25
+
+### Changed
+
+**A first `tabs_create` without a task name or `longRunning` now opens the
+tab instead of failing.** The group is named after the page's host (or
+"Browser" for a page without one) and closes after an hour idle, and the
+result says what was chosen. A task name longer than two words is shortened
+to its first two words, with a note, instead of being refused. Some smaller
+models repeated the refused call, unchanged, until their harness stopped the
+turn. A same-named group the session already holds keeps its own lifetime: a
+left-out `longRunning` never shortens it.
+
+### Fixed
+
+**A browser call without its `sessionToken` now says so.** The error used to
+tell the agent to call `tabs_create` first, which read as "your tab is gone"
+even though the session existed, and some agents then stopped passing the
+token altogether. It now names the missing `sessionToken` and where to find
+it. `computer` also checks the session before the click target, so a click
+missing both hears about the token first.
+
+These are in the Chrome extension, which Chrome updates from the Web Store on
+its own schedule (or install the attached extension zip for unpacked builds).
+The daemon's tool descriptions document the new defaults.
+
 ## 0.2.24
 
 ### Fixed

@@ -77,19 +77,16 @@ function onMessage(raw) {
     return;
   }
   if (msg.tool === "tabs_create") {
-    if (!msg.params?.task) {
-      // The real extension remembers the session's task; the fake has no session state, so it behaves like a fresh one.
-      reply(false, { error: 'This session has no task group yet, so "task" is required' });
+    if (msg.params?.longRunning !== undefined && typeof msg.params.longRunning !== "boolean") {
+      reply(false, { error: '"longRunning" must be true or false' });
       return;
     }
-    if (typeof msg.params.longRunning !== "boolean") {
-      reply(false, { error: '"longRunning" is required when you pass "task"' });
-      return;
-    }
+    const task = msg.params?.task || new URL(msg.params?.url || "https://example.com/").hostname.replace(/^www\./i, "");
+    const longRunning = msg.params?.longRunning ?? false;
     reply(true, {
       result: {
-        data: { id: 3, title: "New Tab", url: msg.params?.url || "about:blank", sessionToken: msg.params?.sessionToken || null },
-        text: `opened tab 3 — sessionToken ${msg.params?.sessionToken || "(none)"}`,
+        data: { id: 3, title: "New Tab", url: msg.params?.url || "about:blank", task, longRunning, sessionToken: msg.params?.sessionToken || null },
+        text: `opened tab 3 in "${task}" — sessionToken ${msg.params?.sessionToken || "(none)"}`,
       },
     });
     return;

@@ -3,8 +3,9 @@
  *
  * Every tab the agent creates lands in a tab group named after the task it
  * belongs to (e.g. "Research", or "Research competitors" at most — one word
- * if possible, two at most) — the task name is required and is
- * the human-readable label of the group. Groups are scoped per agent
+ * if possible, two at most). The task name is the human-readable label of
+ * the group; a first call that leaves it out gets the URL's host instead, so
+ * a missing name never fails the call. Groups are scoped per agent
  * SESSION: tabs_create mints (or takes) a secret sessionToken and namespaces
  * that session's groups under it, so concurrent agents never share tabs even
  * when they pick the same task name. The token is the capability: tools see
@@ -159,15 +160,21 @@ function normalizeTask(name) {
 
 // Enforced only where the caller is naming a NEW task group, not when
 // recalling one that already exists (ensureTaskGroup, rememberedTask).
-function requireShortTask(name) {
+// Shorten rather than reject: a model that passes three words should get a
+// working tab and a note, not a validation error it may retry in a loop.
+function shortenTask(name) {
   const task = normalizeTask(name);
-  const wordCount = task.split(" ").length;
-  if (wordCount > 2) {
-    throw new Error(
-      `Task name "${task}" has ${wordCount} words — use one word if possible, two at most (e.g. "Research" or "Research competitors").`
-    );
-  }
-  return task;
+  const words = task.split(" ");
+  if (words.length <= 2) return { task, shortenedFrom: null };
+  return { task: words.slice(0, 2).join(" "), shortenedFrom: task };
+}
+
+function defaultTaskFromUrl(url) {
+  try {
+    const host = new URL(String(url || "")).hostname.replace(/^www\./i, "").trim();
+    if (host) return host.slice(0, 60);
+  } catch {}
+  return "Browser";
 }
 
 function isGroupEntry(v) {
@@ -283,10 +290,14 @@ async function allowedGroupIds(sessionToken) {
   });
 }
 
+// Thrown only when the call carried no sessionToken, so it says that first. An
+// agent that dropped the token from one call reads "call tabs_create first" as
+// "your tab is gone" and stops passing the token it still has.
 const NEED_SESSION =
-  "Browser tools are scoped per agent session. Call tabs_create first — it returns a " +
-  "sessionToken — and pass that sessionToken in every subsequent browser tool call to " +
-  "act on your session's tabs.";
+  'This call has no "sessionToken". Browser tools are scoped per agent session: pass the ' +
+  "sessionToken your tabs_create returned (earlier results end with a \"session: ...\" line " +
+  "that repeats it) in every browser tool call, this one included, alongside any tabId or ref. " +
+  "Call tabs_create first only if this session has not opened a tab yet.";
 
 /**
  * Deliberately says nothing about *why* the tab is out of reach: it may belong
@@ -405,9 +416,11 @@ async function findTab(tabId, sessionToken) {
  * Put a tab into the session's group for `task`, reusing an existing group
  * of the same name within the session (never a duplicate). Records the
  * session's current task. `longRunning` (boolean) sets the group's lifetime
- * (see groupTtlMs); when undefined the group keeps what it has.
+ * (see groupTtlMs); when undefined the group keeps what it has, and a group
+ * made here takes `newGroupLongRunning` (a default must never overwrite the
+ * answer an existing group already holds).
  */
-async function ensureTaskGroup(tabId, taskName, sessionToken, longRunning, windowId) {
+async function ensureTaskGroup(tabId, taskName, sessionToken, longRunning, windowId, newGroupLongRunning) {
   const token = normalizeToken(sessionToken);
   if (token == null) throw new Error(NEED_SESSION);
   const task = normalizeTask(taskName);
@@ -417,7 +430,7 @@ async function ensureTaskGroup(tabId, taskName, sessionToken, longRunning, windo
     const key = task.toLowerCase();
     let groupId = session[key]?.groupId;
     const lifetime = (existing) => ({
-      longRunning: typeof longRunning === "boolean" ? longRunning : existing?.longRunning,
+      longRunning: typeof longRunning === "boolean" ? longRunning : existing ? existing.longRunning : newGroupLongRunning,
     });
     if (groupId != null) {
       try {
@@ -782,25 +795,29 @@ export async function tabsCreate({ url, task, longRunning, sessionToken, render 
   const remembered = await rememberedTask(token);
   const named = String(task ?? "").trim();
   const creating = remembered == null; // this call names the session's group
-  if (creating && !named) {
-    throw new Error(
-      'This session has no task group yet, so "task" is required: pass a name for the whole job you are doing for the user — not the page you are about to open — one word if possible, two at most (e.g. "Research" or "Research competitors"). ' +
-        "Every later tab of this session joins that group; omit it from now on."
-    );
-  }
-  // Naming the group is the moment the agent knows how long the job will take,
-  // so the estimate is required right there. Later calls need none, and may
-  // pass one on its own to revise the group (a job that turned out longer).
-  if (creating && typeof longRunning !== "boolean") {
-    throw new Error(
-      '"longRunning" is required when you pass "task": true if this task might need more than an hour to complete, false if not. ' +
-        "A group for a task under an hour closes itself once it has been idle for an hour."
-    );
-  }
   if (longRunning !== undefined && typeof longRunning !== "boolean") {
     throw new Error('"longRunning" must be true or false');
   }
-  const taskUsed = remembered ?? requireShortTask(task);
+  // When a session opens its first tab without "task" or "longRunning", fall
+  // back to the URL's host and longRunning: false instead of throwing: a
+  // smaller model can otherwise repeat the identical call until the harness
+  // stops the turn. The note below tells the caller what was chosen.
+  let taskUsed;
+  let defaultedTask = false;
+  let shortenedTaskFrom = null;
+  if (creating) {
+    if (!named) {
+      taskUsed = defaultTaskFromUrl(url);
+      defaultedTask = true;
+    } else {
+      const shortened = shortenTask(task);
+      taskUsed = shortened.task;
+      shortenedTaskFrom = shortened.shortenedFrom;
+    }
+  } else {
+    taskUsed = remembered;
+  }
+  const defaultedLongRunning = creating && longRunning === undefined;
   // Re-passing the group's own name is not an ignored name: it is the name.
   const renamed = !creating && named ? normalizeTask(task) : null;
   const ignoredTask = renamed != null && renamed.toLowerCase() !== taskUsed.toLowerCase() ? renamed : null;
@@ -810,21 +827,40 @@ export async function tabsCreate({ url, task, longRunning, sessionToken, render 
   // still revises the group — that one is unambiguous.
   const droppedLongRunning = ignoredTask != null && typeof longRunning === "boolean";
   const longRunningUsed = droppedLongRunning ? undefined : longRunning;
+  // The false default applies only to a group this call makes. A same-named
+  // group the session already holds keeps its own answer: defaulting it to
+  // false would close a 30-day group's tabs after an hour idle.
+  const newGroupLongRunning = defaultedLongRunning ? false : undefined;
   const key = [token, taskUsed.toLowerCase(), String(url || "")].join("\n");
 
   // The note is about THIS call, so it is added outside the coalescing cache:
   // a replayed result must not inherit the previous caller's naming.
   const withNote = (result) => {
-    if (ignoredTask == null) return result;
+    const notes = [];
+    if (defaultedTask) {
+      notes.push(`"task" was omitted on the first call, so the tab group was named "${taskUsed}"`);
+    } else if (shortenedTaskFrom != null) {
+      notes.push(`"task" "${shortenedTaskFrom}" had more than two words, so the tab group was named "${taskUsed}"`);
+    }
+    if (defaultedLongRunning && result.data?.longRunning === false) {
+      notes.push(
+        '"longRunning" was omitted, so it defaulted to false (the group closes after an hour idle; pass longRunning: true without "task" to keep it for 30 days)'
+      );
+    }
+    if (ignoredTask != null) {
+      notes.push(
+        `this session's tab group is "${taskUsed}" and holds every tab of this job, ` +
+          `so "${ignoredTask}" was not used as a name and no second group was made — omit "task" from now on` +
+          (droppedLongRunning
+            ? `; "longRunning" was not applied either, since it answered for "${ignoredTask}" rather than this group — pass it without "task" to change this group's answer`
+            : "")
+      );
+    }
+    if (notes.length === 0) return result;
     return {
       ...result,
-      data: { ...result.data, ignoredTask },
-      text:
-        `${result.text}\nnote: this session's tab group is "${taskUsed}" and holds every tab of this job, ` +
-        `so "${ignoredTask}" was not used as a name and no second group was made — omit "task" from now on` +
-        (droppedLongRunning
-          ? `; "longRunning" was not applied either, since it answered for "${ignoredTask}" rather than this group — pass it without "task" to change this group's answer`
-          : ""),
+      data: ignoredTask != null ? { ...result.data, ignoredTask } : result.data,
+      text: `${result.text}\nnote: ${notes.join("; ")}`,
     };
   };
 
@@ -842,7 +878,7 @@ export async function tabsCreate({ url, task, longRunning, sessionToken, render 
   }
   createsDone.delete(key);
 
-  const run = openInTaskGroup({ url, taskUsed, token, longRunning: longRunningUsed, render });
+  const run = openInTaskGroup({ url, taskUsed, token, longRunning: longRunningUsed, newGroupLongRunning, render });
   createsInFlight.set(key, run);
   try {
     const result = await run;
@@ -854,7 +890,7 @@ export async function tabsCreate({ url, task, longRunning, sessionToken, render 
   }
 }
 
-async function openInTaskGroup({ url, taskUsed, token, longRunning, render }) {
+async function openInTaskGroup({ url, taskUsed, token, longRunning, newGroupLongRunning, render }) {
   const startedAt = Date.now();
   const separateWindow = await policySeparateWindow();
   const all = await agentGroups();
@@ -916,7 +952,7 @@ async function openInTaskGroup({ url, taskUsed, token, longRunning, render }) {
   // (or stalls, see bounded), close the tab again rather than strand it.
   let groupId, taskName, isLongRunning;
   try {
-    ({ groupId, task: taskName, longRunning: isLongRunning } = await ensureTaskGroup(tab.id, taskUsed, token, longRunning, tab.windowId));
+    ({ groupId, task: taskName, longRunning: isLongRunning } = await ensureTaskGroup(tab.id, taskUsed, token, longRunning, tab.windowId, newGroupLongRunning));
   } catch (err) {
     await chrome.tabs.remove(tab.id).catch(() => {});
     throw new Error(`could not put the new tab in the "${taskUsed}" group (${err.message}); closed it again — retry`);

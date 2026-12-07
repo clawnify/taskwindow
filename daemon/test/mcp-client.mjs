@@ -191,8 +191,8 @@ async function main() {
     /sessionToken [0-9a-f-]{36}/.test(created.content[0].text), `text: ${created.content[0].text}`);
 
   const noTask = await client.callTool({ name: "tabs_create", arguments: { url: "https://example.com/" } });
-  check("tabs_create without task on a fresh session is rejected by the extension, not the schema",
-    noTask.isError === true && /"task" is required/.test(noTask.content?.[0]?.text || ""), `text: ${noTask.content?.[0]?.text}`);
+  check("tabs_create without task on a fresh session defaults to the URL host",
+    !noTask.isError && /in "example\.com"/.test(noTask.content?.[0]?.text || ""), `text: ${noTask.content?.[0]?.text}`);
 
   // The token is named once, at session start, and decays out of an agent's
   // context; a tabs_create without it opens a second tab group.

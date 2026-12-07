@@ -207,13 +207,16 @@ export async function computer(params) {
       return { ...result, text: `${result.text}, on ${at.target}` };
     });
   }
+  // The session is checked first: a call missing both its sessionToken and its
+  // target must hear about the token, or the agent fixes the target, meets the
+  // session error next, and reads the two as unrelated.
+  const tab = await resolveTab(params.tabId, params.sessionToken);
   // A click with no target used to land at (0, 0), the page's top-left corner:
   // what an older daemon sends when it drops a ref it does not know.
   if (ON_ELEMENT.has(params.action) && (!Number.isFinite(params.x) || !Number.isFinite(params.y))) {
     throw new Error(`computer "${params.action}" needs x and y, or the element's ref from read_page/find`);
   }
   const { action } = params;
-  const tab = await resolveTab(params.tabId, params.sessionToken);
 
   // A humanised pointer walks a path over time, and human.js mirrors each step
   // onto the drawn cursor. Jumping it to the target here would put it there
