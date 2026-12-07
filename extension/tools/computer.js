@@ -201,9 +201,11 @@ const ON_ELEMENT = new Set(["left_click", "right_click", "middle_click", "double
 export async function computer(params) {
   if (ON_ELEMENT.has(params.action) && (params.ref || params.selector)) {
     const target = await resolveTab(params.tabId, params.sessionToken);
-    const at = await locateElement(target.id, { ref: params.ref, selector: params.selector });
-    const result = await computer({ ...params, ref: undefined, selector: undefined, x: at.x, y: at.y, targetWidth: params.targetWidth ?? at.width });
-    return { ...result, text: `${result.text}, on ${at.target}` };
+    return withRendering(target.id, async (tabId) => {
+      const at = await locateElement(tabId, { ref: params.ref, selector: params.selector });
+      const result = await computer({ ...params, ref: undefined, selector: undefined, x: at.x, y: at.y, targetWidth: params.targetWidth ?? at.width });
+      return { ...result, text: `${result.text}, on ${at.target}` };
+    });
   }
   // A click with no target used to land at (0, 0), the page's top-left corner:
   // what an older daemon sends when it drops a ref it does not know.

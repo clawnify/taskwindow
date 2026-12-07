@@ -13,8 +13,10 @@ const RENDERING = new Set();
 const SCREENCASTING = new Set();
 /** tabId -> Set of active withRendering lease tokens on the current attachment. */
 const RENDER_LEASES = new Map();
-/** tabId -> in-flight Page.startScreencast promise from withRendering. */
+/** tabId -> in-flight Page.startScreencast promise shared by keepRendering and withRendering. */
 const startingScreencast = new Map();
+/** tabId -> in-flight Page.stopScreencast promise on the current attachment. */
+const stoppingScreencast = new Map();
 const RETAINED = new Set();
 const SCREENCAST_OPTS = { format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16 };
 /**
@@ -56,6 +58,7 @@ export function dropTabState(tabId) {
   SCREENCASTING.delete(tabId);
   RENDER_LEASES.delete(tabId);
   startingScreencast.delete(tabId);
+  stoppingScreencast.delete(tabId);
   RETAINED.delete(tabId);
   DIALOGS.delete(tabId);
   buffers.delete(tabId);
@@ -72,6 +75,7 @@ function clearAttachment(tabId) {
   SCREENCASTING.delete(tabId);
   RENDER_LEASES.delete(tabId);
   startingScreencast.delete(tabId);
+  stoppingScreencast.delete(tabId);
   RETAINED.delete(tabId);
   // Detached, the close event can no longer arrive; a remembered dialog would
   // then block the tab's tools after the user closed it.
@@ -328,6 +332,7 @@ async function attachAndEnable(tabId) {
   SCREENCASTING.delete(tabId);
   RENDER_LEASES.delete(tabId);
   startingScreencast.delete(tabId);
+  stoppingScreencast.delete(tabId);
   const replay = new Map();
   for (const entry of buf(tabId).console) {
     const key = JSON.stringify(entry);
@@ -364,6 +369,44 @@ async function attachAndEnable(tabId) {
  * fps). The frames are never acked, so Chrome sends one tiny frame and stops.
  */
 /**
+ * Stop an active temporary screencast without awaiting (so a call that opened
+ * a dialog returns immediately). If the stop fails on the same attachment while
+ * nothing superseded it, restore SCREENCASTING and retry once so retained tabs
+ * (such as responsive fallback tabs) do not leak an untracked capture.
+ */
+function stopScreencast(tabId) {
+  if (!ATTACHED.has(tabId) || RENDERING.has(tabId) || (RENDER_LEASES.get(tabId)?.size || 0) > 0) return;
+  SCREENCASTING.delete(tabId);
+  const stop = chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast");
+  stoppingScreencast.set(tabId, stop);
+  stop.then(
+    () => {
+      if (stoppingScreencast.get(tabId) === stop) stoppingScreencast.delete(tabId);
+    },
+    () => {
+      if (stoppingScreencast.get(tabId) !== stop || !ATTACHED.has(tabId)) return;
+      stoppingScreencast.delete(tabId);
+      if (RENDERING.has(tabId) || (RENDER_LEASES.get(tabId)?.size || 0) > 0) {
+        SCREENCASTING.add(tabId);
+        return;
+      }
+      const retry = chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast");
+      stoppingScreencast.set(tabId, retry);
+      retry.then(
+        () => {
+          if (stoppingScreencast.get(tabId) === retry) stoppingScreencast.delete(tabId);
+        },
+        () => {
+          if (stoppingScreencast.get(tabId) !== retry || !ATTACHED.has(tabId)) return;
+          stoppingScreencast.delete(tabId);
+          SCREENCASTING.add(tabId);
+        }
+      );
+    }
+  );
+}
+
+/**
  * Acquire one temporary lease on the current attachment. Releasing it stops
  * the screencast once no lease or permanent keepRendering remains.
  */
@@ -376,12 +419,7 @@ function acquireRenderLease(tabId) {
     leases.delete(lease);
     if (RENDER_LEASES.get(tabId) === leases && leases.size === 0) {
       RENDER_LEASES.delete(tabId);
-      if (ATTACHED.has(tabId) && !RENDERING.has(tabId) && SCREENCASTING.has(tabId)) {
-        SCREENCASTING.delete(tabId);
-        // Not through send(): a call that opened a dialog must return at
-        // once rather than waiting for stopScreencast behind the dialog.
-        chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast").catch(() => {});
-      }
+      if (SCREENCASTING.has(tabId)) stopScreencast(tabId);
     }
   };
 }
@@ -393,6 +431,7 @@ function acquireRenderLease(tabId) {
  * lease or permanent keepRendering remains.
  */
 function startScreencast(tabId) {
+  stoppingScreencast.delete(tabId);
   if (SCREENCASTING.has(tabId)) return Promise.resolve();
   let pending = startingScreencast.get(tabId);
   if (!pending) {
@@ -403,7 +442,7 @@ function startScreencast(tabId) {
         if (startingScreencast.get(tabId) !== pending || !ATTACHED.has(tabId)) return;
         const wanted = RENDERING.has(tabId) || (RENDER_LEASES.get(tabId)?.size || 0) > 0;
         if (wanted) SCREENCASTING.add(tabId);
-        else chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast").catch(() => {});
+        else stopScreencast(tabId);
       })
       .finally(() => {
         if (startingScreencast.get(tabId) === pending) startingScreencast.delete(tabId);

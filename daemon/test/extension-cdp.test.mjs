@@ -272,3 +272,30 @@ test("a screencast start interrupted by a dialog is stopped when the underlying 
   await new Promise(setImmediate);
   assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 1, "late start cleaned up");
 });
+
+test("a failed Page.stopScreencast retries once and keeps tracking the capture if cleanup still fails", async () => {
+  const c = await setup();
+  let stopFails = 1;
+  c.gates.onCommand = (_id, method) => {
+    if (method === "Page.stopScreencast" && stopFails-- > 0) return Promise.reject(new Error("transient"));
+  };
+  await c.withRendering(1, () => {});
+  await new Promise(setImmediate);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 2, "retried transient stop failure");
+
+  // If both stop attempts fail on a retained tab, the capture stays tracked and
+  // is reused + stopped cleanly on the next withRendering call.
+  c.calls.length = 0;
+  c.retainDebugger(1);
+  stopFails = 2;
+  await c.withRendering(1, () => {});
+  await new Promise(setImmediate);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 2);
+
+  c.calls.length = 0;
+  stopFails = 0;
+  await c.withRendering(1, () => {});
+  await new Promise(setImmediate);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.startScreencast").length, 0, "reused still-running screencast");
+  assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 1, "stopped on next exit");
+});
