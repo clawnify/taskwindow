@@ -145,10 +145,10 @@ const rawDefs = [
     name: "tabs_create",
     description:
       "Open a new tab in your session's task group (in the agent's own window). The tab opens in the background: it never becomes " +
-      "the active tab and never takes focus, so the user's window, tab and app stay as they are. Your first call needs a \"task\" name for " +
-      "the whole job the user gave you, and returns a sessionToken — pass it as \"sessionToken\" in every subsequent browser tool call; concurrent " +
-      "agents' sessions never share tabs. Name the task and you must also pass \"longRunning\": whether the job might need more than an hour; " +
-      "a group for a shorter job closes itself after an hour idle. You get one group per session and it holds every tab of the job, however many sub-tasks that spans: " +
+      "the active tab and never takes focus, so the user's window, tab and app stay as they are. On your first call, pass a short \"task\" name for " +
+      "the whole job the user gave you (defaults to the URL's host if omitted) and \"longRunning\" (defaults to false, closing after an hour idle); " +
+      "the result returns a sessionToken — pass it as \"sessionToken\" in every subsequent browser tool call; concurrent " +
+      "agents' sessions never share tabs. You get one group per session and it holds every tab of the job, however many sub-tasks that spans: " +
       "later calls omit \"task\" (a name passed anyway is ignored, not a second group). Don't open a second tab for a page you already have: " +
       "use reload or navigate on the existing tab (see tabs_list).",
     inputSchema: {
@@ -158,13 +158,13 @@ const rawDefs = [
         .min(1)
         .optional()
         .describe(
-          'Name for your session\'s tab group: the whole job the user asked for, NOT the page you are about to open or the sub-task in front of you — one word if possible, two at most (e.g. "Research" or "Research competitors"). Read once, on your first call; afterwards omit it, since every tab of this session joins that one group.'
+          'Name for your session\'s tab group: the whole job the user asked for, NOT the page you are about to open or the sub-task in front of you — one word if possible, two at most (e.g. "Research" or "Research competitors"). Read once, on your first call (defaults to the URL\'s host if omitted); afterwards omit it, since every tab of this session joins that one group.'
         ),
       longRunning: z
         .boolean()
         .optional()
         .describe(
-          "Might this job need more than an hour to complete? Required on the first call of your session, the one that names the task. false: the group closes itself (tabs and all) once idle for an hour. true: it stays until unused for 30 days. To change your group's answer later, pass this on its own — passed alongside a \"task\", it is ignored with the name."
+          "Might this job need more than an hour to complete? Pass on the first call of your session (defaults to false if omitted). false: the group closes itself (tabs and all) once idle for an hour. true: it stays until unused for 30 days. To change your group's answer later, pass this on its own — passed alongside a \"task\", it is ignored with the name."
         ),
       sessionToken: z
         .string()

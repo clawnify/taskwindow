@@ -26,12 +26,35 @@ async function loadTabs(mock) {
   return import(url);
 }
 
-test("tabs_create requires a task name until the session has a group", async () => {
+test("first tabs_create defaults missing task (from URL host), missing longRunning (false), and over-long task (two words)", async () => {
   const { tabsCreate } = await loadTabs(makeChrome());
-  await assert.rejects(() => tabsCreate({ url: "https://example.com" }), /"task" is required/);
-  await assert.rejects(() => tabsCreate({ url: "https://example.com", task: "   " , longRunning: true}), /"task" is required/);
-  // A token the daemon minted for a call that never got as far as a group.
-  await assert.rejects(() => tabsCreate({ url: "https://example.com", sessionToken: "fresh" }), /no task group yet, so "task" is required/);
+
+  // Missing both task and longRunning, with a caller-supplied sessionToken:
+  // opens the tab in a group named after the host (www. stripped) with longRunning: false.
+  const fromHost = await tabsCreate({ url: "https://www.yodox.it/", sessionToken: "yodox-import" });
+  assert.equal(fromHost.data.task, "yodox.it");
+  assert.equal(fromHost.data.longRunning, false);
+  assert.equal(fromHost.data.sessionToken, "yodox-import");
+  assert.match(fromHost.text, /"task" was omitted on the first call, so the tab group was named "yodox\.it"/);
+  assert.match(fromHost.text, /"longRunning" was omitted, so it defaulted to false/);
+
+  // Whitespace-only task also falls back to host, keeping an explicit longRunning.
+  const blankTask = await tabsCreate({ url: "https://app.example.com/login", task: "   ", longRunning: true });
+  assert.equal(blankTask.data.task, "app.example.com");
+  assert.equal(blankTask.data.longRunning, true);
+  assert.match(blankTask.text, /"task" was omitted on the first call, so the tab group was named "app\.example\.com"/);
+  assert.doesNotMatch(blankTask.text, /"longRunning" was omitted/);
+
+  // Hostless URL falls back to "Browser".
+  const hostless = await tabsCreate({ url: "about:blank" });
+  assert.equal(hostless.data.task, "Browser");
+  assert.equal(hostless.data.longRunning, false);
+
+  // Over-long task (>2 words) is shortened to two words with a note instead of throwing.
+  const longName = await tabsCreate({ url: "https://example.com", task: "Export YouDoX invoices daily", longRunning: false });
+  assert.equal(longName.data.task, "Export YouDoX");
+  assert.equal(longName.data.longRunning, false);
+  assert.match(longName.text, /"task" "Export YouDoX invoices daily" had more than two words, so the tab group was named "Export YouDoX"/);
 });
 
 test("one session, one group: every later tab joins it, named or not", async () => {
@@ -405,25 +428,23 @@ test("reaper removes only idle groups, across sessions", async () => {
   assert.equal(remaining[0].id, a.data.id);
 });
 
-test("naming a task requires longRunning; joining the current group does not", async () => {
+test("missing longRunning defaults to false on first call; non-boolean is rejected; joining keeps the group's answer", async () => {
   const mock = makeChrome();
   const { tabsCreate } = await loadTabs(mock);
   await assert.rejects(
-    () => tabsCreate({ url: "https://a.example", task: "Research" }),
-    /"longRunning" is required when you pass "task"/
-  );
-  await assert.rejects(
     () => tabsCreate({ url: "https://a.example", task: "Research", longRunning: "yes" }),
-    /"longRunning" is required/
+    /"longRunning" must be true or false/
   );
   assert.equal([...mock.tabs.values()].length, 0, "a rejected call opens no tab");
 
-  const first = await tabsCreate({ url: "https://a.example", task: "Research", longRunning: false });
+  const first = await tabsCreate({ url: "https://a.example", task: "Research" });
   assert.equal(first.data.longRunning, false);
   assert.match(first.text, /closes itself after an hour idle/);
+  assert.match(first.text, /"longRunning" was omitted, so it defaulted to false/);
   const joined = await tabsCreate({ url: "https://a.example/2", sessionToken: first.data.sessionToken });
   assert.equal(joined.data.groupId, first.data.groupId);
   assert.equal(joined.data.longRunning, false, "joining keeps the group's answer");
+  assert.doesNotMatch(joined.text, /"longRunning" was omitted/);
 
   // The agent can revise the estimate for the current group without renaming it.
   const extended = await tabsCreate({ url: "https://a.example/3", sessionToken: first.data.sessionToken, longRunning: true });

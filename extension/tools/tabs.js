@@ -159,15 +159,21 @@ function normalizeTask(name) {
 
 // Enforced only where the caller is naming a NEW task group, not when
 // recalling one that already exists (ensureTaskGroup, rememberedTask).
-function requireShortTask(name) {
+// Shorten rather than reject: a model that passes three words should get a
+// working tab and a note, not a validation error it may retry in a loop.
+function shortenTask(name) {
   const task = normalizeTask(name);
-  const wordCount = task.split(" ").length;
-  if (wordCount > 2) {
-    throw new Error(
-      `Task name "${task}" has ${wordCount} words — use one word if possible, two at most (e.g. "Research" or "Research competitors").`
-    );
-  }
-  return task;
+  const words = task.split(" ");
+  if (words.length <= 2) return { task, shortenedFrom: null };
+  return { task: words.slice(0, 2).join(" "), shortenedFrom: task };
+}
+
+function defaultTaskFromUrl(url) {
+  try {
+    const host = new URL(String(url || "")).hostname.replace(/^www\./i, "").trim();
+    if (host) return host.slice(0, 60);
+  } catch {}
+  return "Browser";
 }
 
 function isGroupEntry(v) {
@@ -782,25 +788,29 @@ export async function tabsCreate({ url, task, longRunning, sessionToken, render 
   const remembered = await rememberedTask(token);
   const named = String(task ?? "").trim();
   const creating = remembered == null; // this call names the session's group
-  if (creating && !named) {
-    throw new Error(
-      'This session has no task group yet, so "task" is required: pass a name for the whole job you are doing for the user — not the page you are about to open — one word if possible, two at most (e.g. "Research" or "Research competitors"). ' +
-        "Every later tab of this session joins that group; omit it from now on."
-    );
-  }
-  // Naming the group is the moment the agent knows how long the job will take,
-  // so the estimate is required right there. Later calls need none, and may
-  // pass one on its own to revise the group (a job that turned out longer).
-  if (creating && typeof longRunning !== "boolean") {
-    throw new Error(
-      '"longRunning" is required when you pass "task": true if this task might need more than an hour to complete, false if not. ' +
-        "A group for a task under an hour closes itself once it has been idle for an hour."
-    );
-  }
   if (longRunning !== undefined && typeof longRunning !== "boolean") {
     throw new Error('"longRunning" must be true or false');
   }
-  const taskUsed = remembered ?? requireShortTask(task);
+  // When a session opens its first tab without "task" or "longRunning", fall
+  // back to the URL's host and longRunning: false instead of throwing: a
+  // smaller model can otherwise repeat the identical call until the harness
+  // stops the turn. The note below tells the caller what was chosen.
+  let taskUsed;
+  let defaultedTask = false;
+  let shortenedTaskFrom = null;
+  if (creating) {
+    if (!named) {
+      taskUsed = defaultTaskFromUrl(url);
+      defaultedTask = true;
+    } else {
+      const shortened = shortenTask(task);
+      taskUsed = shortened.task;
+      shortenedTaskFrom = shortened.shortenedFrom;
+    }
+  } else {
+    taskUsed = remembered;
+  }
+  const defaultedLongRunning = creating && longRunning === undefined;
   // Re-passing the group's own name is not an ignored name: it is the name.
   const renamed = !creating && named ? normalizeTask(task) : null;
   const ignoredTask = renamed != null && renamed.toLowerCase() !== taskUsed.toLowerCase() ? renamed : null;
@@ -809,22 +819,41 @@ export async function tabsCreate({ url, task, longRunning, sessionToken, render 
   // the whole job's group down to the one-hour lifetime. `longRunning` alone
   // still revises the group — that one is unambiguous.
   const droppedLongRunning = ignoredTask != null && typeof longRunning === "boolean";
-  const longRunningUsed = droppedLongRunning ? undefined : longRunning;
+  const longRunningUsed = creating
+    ? (longRunning ?? false)
+    : droppedLongRunning
+      ? undefined
+      : longRunning;
   const key = [token, taskUsed.toLowerCase(), String(url || "")].join("\n");
 
   // The note is about THIS call, so it is added outside the coalescing cache:
   // a replayed result must not inherit the previous caller's naming.
   const withNote = (result) => {
-    if (ignoredTask == null) return result;
+    const notes = [];
+    if (defaultedTask) {
+      notes.push(`"task" was omitted on the first call, so the tab group was named "${taskUsed}"`);
+    } else if (shortenedTaskFrom != null) {
+      notes.push(`"task" "${shortenedTaskFrom}" had more than two words, so the tab group was named "${taskUsed}"`);
+    }
+    if (defaultedLongRunning) {
+      notes.push(
+        '"longRunning" was omitted, so it defaulted to false (the group closes after an hour idle; pass longRunning: true without "task" to keep it for 30 days)'
+      );
+    }
+    if (ignoredTask != null) {
+      notes.push(
+        `this session's tab group is "${taskUsed}" and holds every tab of this job, ` +
+          `so "${ignoredTask}" was not used as a name and no second group was made — omit "task" from now on` +
+          (droppedLongRunning
+            ? `; "longRunning" was not applied either, since it answered for "${ignoredTask}" rather than this group — pass it without "task" to change this group's answer`
+            : "")
+      );
+    }
+    if (notes.length === 0) return result;
     return {
       ...result,
-      data: { ...result.data, ignoredTask },
-      text:
-        `${result.text}\nnote: this session's tab group is "${taskUsed}" and holds every tab of this job, ` +
-        `so "${ignoredTask}" was not used as a name and no second group was made — omit "task" from now on` +
-        (droppedLongRunning
-          ? `; "longRunning" was not applied either, since it answered for "${ignoredTask}" rather than this group — pass it without "task" to change this group's answer`
-          : ""),
+      data: ignoredTask != null ? { ...result.data, ignoredTask } : result.data,
+      text: `${result.text}\nnote: ${notes.join("; ")}`,
     };
   };
 
