@@ -92,6 +92,20 @@ test("a click with neither x,y nor a ref is refused, never sent to the page's co
   assert.equal(pressed(mock).length, 0);
 });
 
+test("a click missing its sessionToken hears about the token first, whatever else it lacks", async () => {
+  const mock = makeChrome();
+  const { computer, tabId } = await session(mock);
+  // Neither a target nor a token: the token is named, not x,y.
+  await assert.rejects(computer({ action: "left_click", human: true }), /This call has no "sessionToken"/);
+  // A ref and a tabId but no token: still the token, never "your tab is gone".
+  await assert.rejects(computer({ action: "left_click", ref: "e14", tabId }), (err) => {
+    assert.match(err.message, /This call has no "sessionToken"/);
+    assert.match(err.message, /alongside any tabId or ref/);
+    return true;
+  });
+  assert.equal(pressed(mock).length, 0);
+});
+
 test("the daemon refuses a click by ref to an extension older than the first that clicks by ref", () => {
   const byRef = { action: "left_click", ref: "e12" };
   assert.match(clickByRefRefusal("computer", byRef, "0.2.15"), /clicks by x,y only; clicking by ref needs v0\.2\.16/);

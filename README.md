@@ -216,11 +216,12 @@ in the mouse-dynamics literature, so do not build on it as camouflage.
 - **Task groups & sessions**: every tab the agent creates goes into a blue tab
   group named after its task — one group per agent session, holding every tab
   of that job however many sub-tasks it spans. The first `tabs_create` names
-  it; every later tab joins it. Naming the task also says whether the job
-  might take more than an hour (`longRunning`): a group for a shorter job
-  closes itself, tabs and all, once it has been idle for an hour, so finished
-  work does not pile up in the window; long-running groups stay until unused
-  for 30 days. Sessions are isolated from each other:
+  it (or, given no name, uses the page's host); every later tab joins it.
+  The first call also says whether the job might take more than an hour
+  (`longRunning`, false when left out): a group for a shorter job closes
+  itself, tabs and all, once it has been idle for an hour, so finished work
+  does not pile up in the window; long-running groups stay until unused for
+  30 days. Sessions are isolated from each other:
   `tabs_create` returns a secret sessionToken and every browser tool call is
   scoped to that session's groups, so concurrent agents never share tabs —
   even when they pick the same task name. By default the agent can only see

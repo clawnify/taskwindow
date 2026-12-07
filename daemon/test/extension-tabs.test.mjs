@@ -57,6 +57,22 @@ test("first tabs_create defaults missing task (from URL host), missing longRunni
   assert.match(longName.text, /"task" "Export YouDoX invoices daily" had more than two words, so the tab group was named "Export YouDoX"/);
 });
 
+test("a left-out longRunning never shortens a same-named group the session already holds", async () => {
+  const mock = makeChrome();
+  const { tabsCreate } = await loadTabs(mock);
+  const first = await tabsCreate({ url: "https://www.yodox.it/", task: "yodox.it", longRunning: true, sessionToken: "daily" });
+  assert.equal(first.data.longRunning, true);
+
+  // The session's current-task pointer names a group that is gone, so the next
+  // call names the group again, and its host default lands on the same name.
+  mock.storage.set("currentTask", { daily: "old job" });
+  const again = await tabsCreate({ url: "https://www.yodox.it/export", sessionToken: "daily" });
+  assert.equal(again.data.groupId, first.data.groupId, "joins the existing same-named group");
+  assert.equal(again.data.longRunning, true, "keeps the group's own answer");
+  assert.equal(mock.storage.get("agentGroups").daily["yodox.it"].longRunning, true, "the stored lifetime is untouched");
+  assert.doesNotMatch(again.text, /"longRunning" was omitted, so it defaulted to false/);
+});
+
 test("one session, one group: every later tab joins it, named or not", async () => {
   const mock = makeChrome();
   const { tabsCreate } = await loadTabs(mock);
