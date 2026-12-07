@@ -723,6 +723,53 @@ test("fallback wheelTicks respects its time budget while preserving the exact to
   assert.ok(took < 2000, `budgeted fallback scroll should stay well under 2s, took ${took}ms`);
 });
 
+test("fallback wheelTicks honors an already-expired scroll deadline without extra intermediate ticks", async () => {
+  const mock = makeChrome();
+  const { human, tabId } = await session(mock);
+  const real = mock.chrome.debugger.sendCommand;
+  let gestures = 0;
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    if (method === "Input.synthesizeScrollGesture") {
+      gestures++;
+      await new Promise((r) => setTimeout(r, 120));
+      throw new Error("not found");
+    }
+    return real(src, method, params);
+  };
+  mock.cdp.length = 0;
+
+  await human.humanScroll(tabId, { x: 400, y: 300, dx: 0, dy: 2400, budgetMs: 80 });
+
+  const wheels = mouse(mock, "mouseWheel");
+  assert.ok(gestures >= 2, `expected multi-burst plan, got ${gestures}`);
+  assert.equal(wheels.length, gestures, "once the deadline expires, each burst sends one remainder wheel event");
+  const total = wheels.reduce((a, w) => a + w.params.deltaY, 0);
+  assert.ok(Math.abs(total - 2400) < 0.05, `total scroll delta stays exact, got ${total}`);
+});
+
+test("gif_record starts its duration clock after withRendering finishes setup", async () => {
+  const mock = makeChrome();
+  mock.chrome.runtime.getContexts = async () => [{ contextType: "OFFSCREEN_DOCUMENT" }];
+  const frames = [];
+  mock.chrome.runtime.sendMessage = async (msg) => {
+    if (msg.op === "frame") frames.push(msg.data);
+    if (msg.op === "finish") return { ok: true, data: "R0lG", frames: frames.length, width: 100, height: 100 };
+    return { ok: true };
+  };
+  const real = mock.chrome.debugger.sendCommand;
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    if (method === "Page.startScreencast") await new Promise((r) => setTimeout(r, 180));
+    await real(src, method, params);
+    if (method === "Page.captureScreenshot") return { data: "frame" };
+    return {};
+  };
+  const { token, tabId } = await session(mock);
+  const { gifRecord } = await import(pathToFileURL(join(TOOLS, "gif.js")).href + `?t=${++loadCount}`);
+
+  const res = await gifRecord({ tabId, sessionToken: token, duration: 0.15, fps: 10 });
+  assert.ok(res.data.frames >= 1, `setup longer than duration must still capture frames, got ${res.data.frames}`);
+});
+
 test("humanIdle caps slow wander stops to its time budget", async () => {
   const mock = makeChrome();
   const { human, tabId } = await session(mock);

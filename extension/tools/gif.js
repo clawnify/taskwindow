@@ -36,10 +36,10 @@ export async function gifRecord({ tabId, sessionToken, duration, fps = 5, maxWid
 
   await offscreenMessage({ op: "begin", maxWidth });
 
-  const started = Date.now();
   let frames = 0;
   try {
     await withRendering(tab.id, async (tid) => {
+      const started = Date.now();
       while (frames < maxFrames) {
         const elapsed = Date.now() - started;
         if (elapsed >= duration * 1000) break;

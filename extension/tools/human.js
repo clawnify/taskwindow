@@ -447,7 +447,6 @@ export async function humanScroll(tabId, { x, y, dx, dy, budgetMs = SCROLL_BUDGE
   const plan = scrollPlan(dx, dy);
   const deadline = Date.now() + budgetMs;
   for (const burst of plan) {
-    const burstBudget = Math.max(deadline - Date.now(), 250);
     try {
       await send(tabId, "Input.synthesizeScrollGesture", {
         x,
@@ -459,7 +458,7 @@ export async function humanScroll(tabId, { x, y, dx, dy, budgetMs = SCROLL_BUDGE
         gestureSourceType: "mouse",
       });
     } catch {
-      await wheelTicks(tabId, x, y, burst.dx, burst.dy, burstBudget);
+      await wheelTicks(tabId, x, y, burst.dx, burst.dy, deadline);
     }
     const pause = Math.min(burst.pauseMs, deadline - Date.now());
     if (pause > 4) await sleep(pause);
@@ -469,9 +468,8 @@ export async function humanScroll(tabId, { x, y, dx, dy, budgetMs = SCROLL_BUDGE
 }
 
 /** Fallback for Chromium builds without the experimental gesture command. */
-async function wheelTicks(tabId, x, y, dx, dy, budgetMs = SCROLL_BUDGET_MS) {
+async function wheelTicks(tabId, x, y, dx, dy, deadline = Date.now() + SCROLL_BUDGET_MS) {
   const ticks = clamp(Math.round(Math.hypot(dx, dy) / 100), 1, 24);
-  const deadline = Date.now() + budgetMs;
   let spentX = 0;
   let spentY = 0;
   for (let i = 1; i <= ticks; i++) {

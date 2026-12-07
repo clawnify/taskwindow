@@ -363,16 +363,73 @@ async function attachAndEnable(tabId) {
  * focusing its window (checked in Chrome on openrouter.ai/rankings: 2 fps → 60
  * fps). The frames are never acked, so Chrome sends one tiny frame and stops.
  */
+/**
+ * Acquire one temporary lease on the current attachment. Releasing it stops
+ * the screencast once no lease or permanent keepRendering remains.
+ */
+function acquireRenderLease(tabId) {
+  let leases = RENDER_LEASES.get(tabId);
+  if (!leases) RENDER_LEASES.set(tabId, (leases = new Set()));
+  const lease = Symbol();
+  leases.add(lease);
+  return () => {
+    leases.delete(lease);
+    if (RENDER_LEASES.get(tabId) === leases && leases.size === 0) {
+      RENDER_LEASES.delete(tabId);
+      if (ATTACHED.has(tabId) && !RENDERING.has(tabId) && SCREENCASTING.has(tabId)) {
+        SCREENCASTING.delete(tabId);
+        // Not through send(): a call that opened a dialog must return at
+        // once rather than waiting for stopScreencast behind the dialog.
+        chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast").catch(() => {});
+      }
+    }
+  };
+}
+
+/**
+ * Start one underlying Page.startScreencast per tab (shared by keepRendering
+ * and withRendering). Tracks the raw CDP command separately from any caller's
+ * dialog race so a late-settling start after a dialog closes is stopped if no
+ * lease or permanent keepRendering remains.
+ */
+function startScreencast(tabId) {
+  if (SCREENCASTING.has(tabId)) return Promise.resolve();
+  let pending = startingScreencast.get(tabId);
+  if (!pending) {
+    assertNoDialog(tabId);
+    const raw = chrome.debugger.sendCommand({ tabId }, "Page.startScreencast", SCREENCAST_OPTS);
+    pending = raw
+      .then(() => {
+        if (startingScreencast.get(tabId) !== pending || !ATTACHED.has(tabId)) return;
+        const wanted = RENDERING.has(tabId) || (RENDER_LEASES.get(tabId)?.size || 0) > 0;
+        if (wanted) SCREENCASTING.add(tabId);
+        else chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast").catch(() => {});
+      })
+      .finally(() => {
+        if (startingScreencast.get(tabId) === pending) startingScreencast.delete(tabId);
+      });
+    // Callers may abort early on a dialog; prevent an unhandled rejection if
+    // the underlying command fails later.
+    pending.catch(() => {});
+    startingScreencast.set(tabId, pending);
+  }
+  return raceDialog(tabId, pending);
+}
+
 export async function keepRendering(tabId) {
   await ensureAttached(tabId);
   if (RENDERING.has(tabId)) return;
-  if (!SCREENCASTING.has(tabId)) {
-    await send(tabId, "Page.startScreencast", SCREENCAST_OPTS);
+  // Hold a lease across the shared start so a concurrent withRendering exit
+  // cannot stop the screencast before RENDERING is marked permanent.
+  const release = acquireRenderLease(tabId);
+  try {
+    await startScreencast(tabId);
     if (!ATTACHED.has(tabId)) return;
-    SCREENCASTING.add(tabId);
+    RENDERING.add(tabId);
+    retainDebugger(tabId);
+  } finally {
+    release();
   }
-  RENDERING.add(tabId);
-  retainDebugger(tabId);
 }
 
 /**
@@ -390,56 +447,22 @@ export async function keepRendering(tabId) {
 export async function withRendering(tabId, fn) {
   return withDebugger(tabId, async (tid) => {
     if (RENDERING.has(tid)) return fn(tid);
-    let leases = RENDER_LEASES.get(tid);
-    if (!leases) RENDER_LEASES.set(tid, (leases = new Set()));
-    const lease = Symbol();
-    leases.add(lease);
+    const release = acquireRenderLease(tid);
     try {
-      if (!SCREENCASTING.has(tid)) {
-        let pending = startingScreencast.get(tid);
-        if (!pending) {
-          pending = send(tid, "Page.startScreencast", SCREENCAST_OPTS)
-            .then(() => {
-              if (startingScreencast.get(tid) === pending && ATTACHED.has(tid)) SCREENCASTING.add(tid);
-              return true;
-            })
-            .catch((err) => {
-              if (openDialog(tid)) throw err;
-              return false;
-            })
-            .finally(() => {
-              if (startingScreencast.get(tid) === pending) startingScreencast.delete(tid);
-            });
-          startingScreencast.set(tid, pending);
-        }
-        await pending;
+      try {
+        await startScreencast(tid);
+      } catch (err) {
+        if (openDialog(tid)) throw err;
       }
       return await fn(tid);
     } finally {
-      leases.delete(lease);
-      if (RENDER_LEASES.get(tid) === leases && leases.size === 0) {
-        RENDER_LEASES.delete(tid);
-        if (ATTACHED.has(tid) && !RENDERING.has(tid) && SCREENCASTING.has(tid)) {
-          SCREENCASTING.delete(tid);
-          // Not through send(): a call that opened a dialog must return at
-          // once rather than waiting for stopScreencast behind the dialog.
-          chrome.debugger.sendCommand({ tabId: tid }, "Page.stopScreencast").catch(() => {});
-        }
-      }
+      release();
     }
   });
 }
 
-/**
- * One CDP command. A page showing a dialog answers nothing until it is closed,
- * so a call into it fails at once instead of hanging, and a command that makes
- * the page open one (a click on a "Delete" button, javascript_execute calling
- * confirm()) returns as soon as it opens rather than when someone answers it.
- */
-export async function send(tabId, method, params) {
-  if (method === "Page.handleJavaScriptDialog") return chrome.debugger.sendCommand({ tabId }, method, params);
+async function raceDialog(tabId, command) {
   assertNoDialog(tabId);
-  const command = chrome.debugger.sendCommand({ tabId }, method, params);
   const opened = nextDialog(tabId);
   command.catch(() => {}); // still settles after a dialog wins the race; nobody awaits it then
   try {
@@ -452,6 +475,18 @@ export async function send(tabId, method, params) {
   } finally {
     opened.cancel();
   }
+}
+
+/**
+ * One CDP command. A page showing a dialog answers nothing until it is closed,
+ * so a call into it fails at once instead of hanging, and a command that makes
+ * the page open one (a click on a "Delete" button, javascript_execute calling
+ * confirm()) returns as soon as it opens rather than when someone answers it.
+ */
+export async function send(tabId, method, params) {
+  if (method === "Page.handleJavaScriptDialog") return chrome.debugger.sendCommand({ tabId }, method, params);
+  assertNoDialog(tabId);
+  return raceDialog(tabId, chrome.debugger.sendCommand({ tabId }, method, params));
 }
 
 export async function withDebugger(tabId, fn) {

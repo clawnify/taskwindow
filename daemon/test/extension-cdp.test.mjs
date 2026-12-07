@@ -233,3 +233,42 @@ test("withRendering falls back cleanly when Page.startScreencast fails and retur
     /open a confirm dialog: "Sure\?"/
   );
 });
+
+test("keepRendering arriving while withRendering is still starting shares one start and keeps rendering", async () => {
+  const c = await setup();
+  let finishStart;
+  c.gates.onCommand = (_id, method) => {
+    if (method === "Page.startScreencast") return new Promise((r) => (finishStart = r));
+  };
+  const temp = c.withRendering(1, () => "done");
+  await new Promise(setImmediate);
+  const perm = c.keepRendering(1);
+  await new Promise(setImmediate);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.startScreencast").length, 1, "shared pending start");
+
+  finishStart({});
+  await Promise.all([temp, perm]);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 0, "temp exit did not stop permanent rendering");
+  await c.detachIdleDebuggers();
+  assert.equal(c.attached.has(1), true);
+});
+
+test("a screencast start interrupted by a dialog is stopped when the underlying command later resolves", async () => {
+  const c = await setup();
+  let resolveStart;
+  c.gates.onCommand = (tabId, method) => {
+    if (method === "Page.startScreencast") {
+      queueMicrotask(() => c.event({ tabId }, "Page.javascriptDialogOpening", { type: "alert", message: "Wait" }));
+      return new Promise((r) => (resolveStart = r));
+    }
+  };
+  await assert.rejects(() => c.withRendering(1, () => {}), /open an alert: "Wait"/);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 0);
+
+  // Dialog closes and Chrome finishes the queued startScreencast: no lease remains, so stop it.
+  c.event({ tabId: 1 }, "Page.javascriptDialogClosed", { result: true });
+  c.gates.onCommand = null;
+  resolveStart({});
+  await new Promise(setImmediate);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 1, "late start cleaned up");
+});
