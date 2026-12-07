@@ -723,7 +723,7 @@ test("fallback wheelTicks respects its time budget while preserving the exact to
   assert.ok(took < 2000, `budgeted fallback scroll should stay well under 2s, took ${took}ms`);
 });
 
-test("fallback wheelTicks honors an already-expired scroll deadline without extra intermediate ticks", async () => {
+test("fallback wheelTicks collapses remaining bursts into one wheel event once the scroll deadline expires", async () => {
   const mock = makeChrome();
   const { human, tabId } = await session(mock);
   const real = mock.chrome.debugger.sendCommand;
@@ -741,8 +741,8 @@ test("fallback wheelTicks honors an already-expired scroll deadline without extr
   await human.humanScroll(tabId, { x: 400, y: 300, dx: 0, dy: 2400, budgetMs: 80 });
 
   const wheels = mouse(mock, "mouseWheel");
-  assert.ok(gestures >= 2, `expected multi-burst plan, got ${gestures}`);
-  assert.equal(wheels.length, gestures, "once the deadline expires, each burst sends one remainder wheel event");
+  assert.equal(gestures, 1, "unsupported gesture is not retried for remaining bursts");
+  assert.equal(wheels.length, 1, "expired fallback collapses remaining bursts into one wheel event");
   const total = wheels.reduce((a, w) => a + w.params.deltaY, 0);
   assert.ok(Math.abs(total - 2400) < 0.05, `total scroll delta stays exact, got ${total}`);
 });

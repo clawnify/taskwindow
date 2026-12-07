@@ -446,25 +446,47 @@ export async function humanClick(tabId, { x: askedX, y: askedY, button, buttons,
 export async function humanScroll(tabId, { x, y, dx, dy, budgetMs = SCROLL_BUDGET_MS }) {
   const plan = scrollPlan(dx, dy);
   const deadline = Date.now() + budgetMs;
+  let fallback = false;
+  let spentX = 0;
+  let spentY = 0;
+  let bursts = 0;
   for (const burst of plan) {
-    try {
-      await send(tabId, "Input.synthesizeScrollGesture", {
-        x,
-        y,
-        xDistance: -burst.dx,
-        yDistance: -burst.dy,
-        speed: burst.speed,
-        preventFling: true,
-        gestureSourceType: "mouse",
-      });
-    } catch {
+    if (fallback && Date.now() >= deadline) {
+      await wheelTicks(tabId, x, y, round2(dx - spentX), round2(dy - spentY), deadline);
+      bursts++;
+      break;
+    }
+    if (!fallback) {
+      try {
+        await send(tabId, "Input.synthesizeScrollGesture", {
+          x,
+          y,
+          xDistance: -burst.dx,
+          yDistance: -burst.dy,
+          speed: burst.speed,
+          preventFling: true,
+          gestureSourceType: "mouse",
+        });
+      } catch {
+        fallback = true;
+        if (Date.now() >= deadline) {
+          await wheelTicks(tabId, x, y, round2(dx - spentX), round2(dy - spentY), deadline);
+          bursts++;
+          break;
+        }
+        await wheelTicks(tabId, x, y, burst.dx, burst.dy, deadline);
+      }
+    } else {
       await wheelTicks(tabId, x, y, burst.dx, burst.dy, deadline);
     }
+    spentX += burst.dx;
+    spentY += burst.dy;
+    bursts++;
     const pause = Math.min(burst.pauseMs, deadline - Date.now());
     if (pause > 4) await sleep(pause);
   }
   noteCursor(tabId, x, y);
-  return plan.length;
+  return bursts;
 }
 
 /** Fallback for Chromium builds without the experimental gesture command. */
@@ -542,7 +564,7 @@ export async function humanIdle(tabId, { jiggle = 0, budgetMs = IDLE_BUDGET_MS }
     await glideTo(tabId, stop.to.x, stop.to.y, {
       targetWidth: 60,
       viewport,
-      budgetMs: Math.min(GLIDE_BUDGET_MS, Math.max(left, 500)),
+      budgetMs: Math.min(GLIDE_BUDGET_MS, Math.max(left, 0)),
     });
     visited++;
     const pause = Math.min(stop.pauseMs, deadline - Date.now());
