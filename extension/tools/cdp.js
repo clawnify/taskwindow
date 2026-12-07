@@ -9,7 +9,14 @@
 export const ATTACHED = new Set();
 /** Tabs kept painting by keepRendering; the screencast ends with the attachment. */
 const RENDERING = new Set();
+/** Tabs with an active Page.startScreencast (permanent via keepRendering or temporary via withRendering). */
+const SCREENCASTING = new Set();
+/** tabId -> Set of active withRendering lease tokens on the current attachment. */
+const RENDER_LEASES = new Map();
+/** tabId -> in-flight Page.startScreencast promise from withRendering. */
+const startingScreencast = new Map();
 const RETAINED = new Set();
+const SCREENCAST_OPTS = { format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16 };
 /**
  * tabId -> the JavaScript dialog the page is showing ({type, message, url,
  * defaultPrompt}): alert, confirm, prompt, or the "Leave site? Changes you
@@ -46,6 +53,9 @@ export function getBuffers(tabId) {
 export function dropTabState(tabId) {
   ATTACHED.delete(tabId);
   RENDERING.delete(tabId);
+  SCREENCASTING.delete(tabId);
+  RENDER_LEASES.delete(tabId);
+  startingScreencast.delete(tabId);
   RETAINED.delete(tabId);
   DIALOGS.delete(tabId);
   buffers.delete(tabId);
@@ -59,6 +69,9 @@ export function retainDebugger(tabId) {
 function clearAttachment(tabId) {
   ATTACHED.delete(tabId);
   RENDERING.delete(tabId);
+  SCREENCASTING.delete(tabId);
+  RENDER_LEASES.delete(tabId);
+  startingScreencast.delete(tabId);
   RETAINED.delete(tabId);
   // Detached, the close event can no longer arrive; a remembered dialog would
   // then block the tab's tools after the user closed it.
@@ -311,6 +324,10 @@ export async function ensureAttached(tabId) {
 async function attachAndEnable(tabId) {
   await chrome.debugger.attach({ tabId }, "1.3");
   ATTACHED.add(tabId);
+  RENDERING.delete(tabId);
+  SCREENCASTING.delete(tabId);
+  RENDER_LEASES.delete(tabId);
+  startingScreencast.delete(tabId);
   const replay = new Map();
   for (const entry of buf(tabId).console) {
     const key = JSON.stringify(entry);
@@ -349,9 +366,68 @@ async function attachAndEnable(tabId) {
 export async function keepRendering(tabId) {
   await ensureAttached(tabId);
   if (RENDERING.has(tabId)) return;
-  await send(tabId, "Page.startScreencast", { format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16 });
+  if (!SCREENCASTING.has(tabId)) {
+    await send(tabId, "Page.startScreencast", SCREENCAST_OPTS);
+    if (!ATTACHED.has(tabId)) return;
+    SCREENCASTING.add(tabId);
+  }
   RENDERING.add(tabId);
   retainDebugger(tabId);
+}
+
+/**
+ * Run `fn` with the tab's compositor awake at full rate, then stop the
+ * screencast once no call needs it (unless keepRendering opted the tab in
+ * permanently). Unlike keepRendering this does not retain the debugger, so the
+ * tab still detaches after idle and costs nothing between calls.
+ *
+ * Without an active capture, Chrome throttles a background tab's compositor to
+ * ~1 Hz (and can stall it altogether after a navigation or debugger detach):
+ * each mouseMoved in a human glide waits ~1s, smooth scroll gestures crawl,
+ * and Page.captureScreenshot can sit for 30s+ waiting for a frame. A temporary
+ * screencast lifts that throttle for the call alone.
+ */
+export async function withRendering(tabId, fn) {
+  return withDebugger(tabId, async (tid) => {
+    if (RENDERING.has(tid)) return fn(tid);
+    let leases = RENDER_LEASES.get(tid);
+    if (!leases) RENDER_LEASES.set(tid, (leases = new Set()));
+    const lease = Symbol();
+    leases.add(lease);
+    try {
+      if (!SCREENCASTING.has(tid)) {
+        let pending = startingScreencast.get(tid);
+        if (!pending) {
+          pending = send(tid, "Page.startScreencast", SCREENCAST_OPTS)
+            .then(() => {
+              if (startingScreencast.get(tid) === pending && ATTACHED.has(tid)) SCREENCASTING.add(tid);
+              return true;
+            })
+            .catch((err) => {
+              if (openDialog(tid)) throw err;
+              return false;
+            })
+            .finally(() => {
+              if (startingScreencast.get(tid) === pending) startingScreencast.delete(tid);
+            });
+          startingScreencast.set(tid, pending);
+        }
+        await pending;
+      }
+      return await fn(tid);
+    } finally {
+      leases.delete(lease);
+      if (RENDER_LEASES.get(tid) === leases && leases.size === 0) {
+        RENDER_LEASES.delete(tid);
+        if (ATTACHED.has(tid) && !RENDERING.has(tid) && SCREENCASTING.has(tid)) {
+          SCREENCASTING.delete(tid);
+          // Not through send(): a call that opened a dialog must return at
+          // once rather than waiting for stopScreencast behind the dialog.
+          chrome.debugger.sendCommand({ tabId: tid }, "Page.stopScreencast").catch(() => {});
+        }
+      }
+    }
+  });
 }
 
 /**

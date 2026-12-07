@@ -3,6 +3,31 @@
 The section matching a release tag becomes that release's notes on GitHub, so
 write these for users. Add the version's section before tagging.
 
+## 0.2.24
+
+### Fixed
+
+**`computer` actions and screenshots no longer time out on background tabs.**
+Chrome throttles a background tab's compositor to ~1 Hz (and can stall it
+altogether after a navigation or debugger detach) when no capture is active,
+even with focus emulation enabled. On ordinary background tabs without
+`render: true`, a humanised click's pointer steps could each wait ~1 second and
+exceed the 30s tool timeout, smooth scrolls crawled, and the first
+`screenshot` after a background navigation or idle detach could stall for 30s+
+waiting for a frame.
+
+TaskWindow now keeps the tab's compositor awake only for the duration of a
+`computer` or `gif_record` call via a temporary refcounted DevTools screencast,
+stopping it as soon as the call finishes (leaving permanent `render: true` tabs
+untouched and preserving idle debugger detach without ever activating the tab
+or taking window focus). Humanised pointer glides, micro-dwells, fallback wheel
+ticks, and idle drift also enforce wall-clock budgets — matching human typing —
+so even a slow page finishes cleanly and lands on the exact target coordinates
+instead of timing out.
+
+The fix is in the Chrome extension, which Chrome updates from the Web Store on
+its own schedule (or install the attached extension zip for unpacked builds).
+
 ## 0.2.23
 
 ### Added

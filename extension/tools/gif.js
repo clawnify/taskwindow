@@ -1,5 +1,5 @@
 import { resolveTab } from "./tabs.js";
-import { withDebugger, send } from "./cdp.js";
+import { withRendering, send } from "./cdp.js";
 
 const OFFSCREEN_URL = "offscreen/offscreen.html";
 
@@ -39,18 +39,18 @@ export async function gifRecord({ tabId, sessionToken, duration, fps = 5, maxWid
   const started = Date.now();
   let frames = 0;
   try {
-    while (frames < maxFrames) {
-      const elapsed = Date.now() - started;
-      if (elapsed >= duration * 1000) break;
-      await withDebugger(tab.id, async (tid) => {
+    await withRendering(tab.id, async (tid) => {
+      while (frames < maxFrames) {
+        const elapsed = Date.now() - started;
+        if (elapsed >= duration * 1000) break;
         const shot = await send(tid, "Page.captureScreenshot", { format: "jpeg", quality: 60 });
         await offscreenMessage({ op: "frame", data: shot.data });
-      });
-      frames++;
-      const nextAt = started + frames * interval;
-      const wait = nextAt - Date.now();
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    }
+        frames++;
+        const nextAt = started + frames * interval;
+        const wait = nextAt - Date.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      }
+    });
     const result = await offscreenMessage({ op: "finish" });
     if (!result || result.ok === false) throw new Error(result?.error || "GIF encoding failed");
     return {

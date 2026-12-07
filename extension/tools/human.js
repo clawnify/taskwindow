@@ -32,6 +32,14 @@ export const SCROLL_FLOOR_PX = 100;
 export const PASTE_THRESHOLD = 200;
 /** Typing is capped so a long string cannot run into the tool timeout. */
 const TYPE_BUDGET_MS = 7000;
+/**
+ * Pointer glides, fallback wheel ticks, and idle drift are capped too: if a
+ * slow page or renderer delays individual CDP round trips, trim the remaining
+ * intermediate steps and finish cleanly instead of hitting the 30s timeout.
+ */
+const GLIDE_BUDGET_MS = 3000;
+const SCROLL_BUDGET_MS = 4000;
+const IDLE_BUDGET_MS = 6000;
 
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const randInt = (lo, hi) => Math.round(rand(lo, hi));
@@ -283,7 +291,7 @@ async function viewportOf(tabId) {
 }
 
 /** Walk the pointer to (x, y) along a human path. Returns the number of moves sent. */
-export async function glideTo(tabId, x, y, { targetWidth = 24, viewport } = {}) {
+export async function glideTo(tabId, x, y, { targetWidth = 24, viewport, budgetMs = GLIDE_BUDGET_MS } = {}) {
   const from = cursorOf(tabId, viewport || (await viewportOf(tabId)));
   if (Math.hypot(x - from.x, y - from.y) < MOVE_FLOOR_PX) {
     await pointTo(tabId, x, y);
@@ -291,12 +299,20 @@ export async function glideTo(tabId, x, y, { targetWidth = 24, viewport } = {}) 
     return 1;
   }
   const path = movePath(from, { x, y }, { targetWidth });
-  for (const step of path) {
+  const deadline = Date.now() + budgetMs;
+  let sent = 0;
+  for (let i = 0; i < path.length; i++) {
+    const done = i === path.length - 1 || (i > 0 && Date.now() >= deadline);
+    const step = done ? path[path.length - 1] : path[i];
+    const stepStart = Date.now();
     await pointTo(tabId, step.x, step.y, step.dt);
-    if (step.dt > 4) await sleep(step.dt);
+    sent++;
+    if (done) break;
+    const wait = Math.min(step.dt - (Date.now() - stepStart), deadline - Date.now());
+    if (wait > 4) await sleep(wait);
   }
   noteCursor(tabId, x, y);
-  return path.length;
+  return sent;
 }
 
 /* --------------------------------------------------------------- aim ---- */
@@ -384,18 +400,28 @@ async function aimAt(tabId, x, y) {
  * lands a little off (x, y) but on the same control (see aimAt); returns the
  * number of moves and where it pressed.
  */
-export async function humanClick(tabId, { x: askedX, y: askedY, button, buttons, clicks, targetWidth }) {
+export async function humanClick(tabId, { x: askedX, y: askedY, button, buttons, clicks, targetWidth, budgetMs = GLIDE_BUDGET_MS }) {
   const { x, y } = await aimAt(tabId, askedX, askedY);
-  const moves = await glideTo(tabId, x, y, { targetWidth });
+  const deadline = Date.now() + budgetMs;
+  const moves = await glideTo(tabId, x, y, { targetWidth, budgetMs });
 
   // The hand is never perfectly still on the target before it commits.
-  for (let i = 0; i < randInt(1, 2); i++) {
-    const dwell = randInt(12, 30);
-    await pointTo(tabId, round2(x + rand(-1.2, 1.2)), round2(y + rand(-1.2, 1.2)), dwell);
-    await sleep(dwell);
+  // Skip the micro-dwell if the approach already spent the time budget.
+  if (Date.now() < deadline) {
+    let drifted = false;
+    for (let i = 0; i < randInt(1, 2); i++) {
+      if (Date.now() >= deadline) break;
+      const dwell = randInt(12, 30);
+      const stepStart = Date.now();
+      await pointTo(tabId, round2(x + rand(-1.2, 1.2)), round2(y + rand(-1.2, 1.2)), dwell);
+      drifted = true;
+      const wait = Math.min(dwell - (Date.now() - stepStart), deadline - Date.now());
+      if (wait > 4) await sleep(wait);
+    }
+    if (drifted) await pointTo(tabId, x, y, 20);
+    const pause = Math.min(randInt(60, 180), deadline - Date.now());
+    if (pause > 4) await sleep(pause); // target acquired, decision made
   }
-  await pointTo(tabId, x, y, 20);
-  await sleep(randInt(60, 180)); // target acquired, decision made
 
   for (let i = 1; i <= clicks; i++) {
     await send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, buttons, clickCount: i });
@@ -417,9 +443,11 @@ export async function humanClick(tabId, { x: askedX, y: askedY, button, buttons,
  * positive yDistance scrolls *up*, positive xDistance scrolls *left*.
  * If the command is unavailable, fall back to a hand-rolled tick loop.
  */
-export async function humanScroll(tabId, { x, y, dx, dy }) {
+export async function humanScroll(tabId, { x, y, dx, dy, budgetMs = SCROLL_BUDGET_MS }) {
   const plan = scrollPlan(dx, dy);
+  const deadline = Date.now() + budgetMs;
   for (const burst of plan) {
+    const burstBudget = Math.max(deadline - Date.now(), 250);
     try {
       await send(tabId, "Input.synthesizeScrollGesture", {
         x,
@@ -431,27 +459,39 @@ export async function humanScroll(tabId, { x, y, dx, dy }) {
         gestureSourceType: "mouse",
       });
     } catch {
-      await wheelTicks(tabId, x, y, burst.dx, burst.dy);
+      await wheelTicks(tabId, x, y, burst.dx, burst.dy, burstBudget);
     }
-    await sleep(burst.pauseMs);
+    const pause = Math.min(burst.pauseMs, deadline - Date.now());
+    if (pause > 4) await sleep(pause);
   }
   noteCursor(tabId, x, y);
   return plan.length;
 }
 
 /** Fallback for Chromium builds without the experimental gesture command. */
-async function wheelTicks(tabId, x, y, dx, dy) {
+async function wheelTicks(tabId, x, y, dx, dy, budgetMs = SCROLL_BUDGET_MS) {
   const ticks = clamp(Math.round(Math.hypot(dx, dy) / 100), 1, 24);
+  const deadline = Date.now() + budgetMs;
+  let spentX = 0;
+  let spentY = 0;
   for (let i = 1; i <= ticks; i++) {
+    const last = i === ticks || Date.now() >= deadline;
     const t = minJerk(i / ticks) - minJerk((i - 1) / ticks);
+    const deltaX = last ? round2(dx - spentX) : round2(dx * t);
+    const deltaY = last ? round2(dy - spentY) : round2(dy * t);
+    spentX += deltaX;
+    spentY += deltaY;
+    const stepStart = Date.now();
     await send(tabId, "Input.dispatchMouseEvent", {
       type: "mouseWheel",
       x,
       y,
-      deltaX: round2(dx * t),
-      deltaY: round2(dy * t),
+      deltaX,
+      deltaY,
     });
-    await sleep(randInt(12, 26));
+    if (last) break;
+    const wait = Math.min(randInt(12, 26) - (Date.now() - stepStart), deadline - Date.now());
+    if (wait > 4) await sleep(wait);
   }
 }
 
@@ -492,13 +532,23 @@ export async function humanType(tabId, text, { budgetMs = TYPE_BUDGET_MS } = {})
  * exactly where it started (the page still sees the scroll events, which on a
  * scroll-reactive page can shift layout — that is why it is opt-in).
  */
-export async function humanIdle(tabId, { jiggle = 0 } = {}) {
+export async function humanIdle(tabId, { jiggle = 0, budgetMs = IDLE_BUDGET_MS } = {}) {
   const viewport = await viewportOf(tabId);
   const from = cursorOf(tabId, viewport);
   const stops = wanderPlan(from, viewport);
+  const deadline = Date.now() + budgetMs;
+  let visited = 0;
   for (const stop of stops) {
-    await glideTo(tabId, stop.to.x, stop.to.y, { targetWidth: 60, viewport });
-    await sleep(stop.pauseMs);
+    const left = deadline - Date.now();
+    if (visited > 0 && left <= 0) break;
+    await glideTo(tabId, stop.to.x, stop.to.y, {
+      targetWidth: 60,
+      viewport,
+      budgetMs: Math.min(GLIDE_BUDGET_MS, Math.max(left, 500)),
+    });
+    visited++;
+    const pause = Math.min(stop.pauseMs, deadline - Date.now());
+    if (pause > 4) await sleep(pause);
   }
   if (jiggle > 0) {
     const at = cursorOf(tabId, viewport);
@@ -506,5 +556,5 @@ export async function humanIdle(tabId, { jiggle = 0 } = {}) {
     await sleep(randInt(120, 400));
     await humanScroll(tabId, { x: at.x, y: at.y, dx: 0, dy: -jiggle });
   }
-  return stops.length;
+  return visited;
 }
