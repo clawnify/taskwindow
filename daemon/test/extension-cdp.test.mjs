@@ -299,3 +299,27 @@ test("a failed Page.stopScreencast retries once and keeps tracking the capture i
   assert.equal(c.calls.filter(([, m]) => m === "Page.startScreencast").length, 0, "reused still-running screencast");
   assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 1, "stopped on next exit");
 });
+
+test("a new withRendering call settles an in-flight failed stop and reuses the still-running screencast", async () => {
+  const c = await setup();
+  let rejectStop;
+  c.gates.onCommand = (_id, method) => {
+    if (method === "Page.stopScreencast" && !rejectStop) {
+      return new Promise((_, rej) => (rejectStop = rej));
+    }
+  };
+  await c.withRendering(1, () => {});
+  c.calls.length = 0;
+
+  let ran = false;
+  const next = c.withRendering(1, () => { ran = true; });
+  await new Promise(setImmediate);
+  assert.equal(ran, false, "waits for the in-flight stop before starting");
+
+  rejectStop(new Error("stop failed"));
+  await next;
+  await new Promise(setImmediate);
+  assert.equal(ran, true);
+  assert.equal(c.calls.filter(([, m]) => m === "Page.startScreencast").length, 0, "reused the capture whose stop failed");
+  assert.equal(c.calls.filter(([, m]) => m === "Page.stopScreencast").length, 1, "stopped cleanly when the next lease ended");
+});

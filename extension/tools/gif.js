@@ -38,13 +38,15 @@ export async function gifRecord({ tabId, sessionToken, duration, fps = 5, maxWid
 
   let frames = 0;
   try {
-    await withRendering(tab.id, async (tid) => {
+    await withRendering(tab.id, async () => {
       const started = Date.now();
       while (frames < maxFrames) {
         const elapsed = Date.now() - started;
         if (elapsed >= duration * 1000) break;
-        const shot = await send(tid, "Page.captureScreenshot", { format: "jpeg", quality: 60 });
-        await offscreenMessage({ op: "frame", data: shot.data });
+        await withRendering(tab.id, async (tid) => {
+          const shot = await send(tid, "Page.captureScreenshot", { format: "jpeg", quality: 60 });
+          await offscreenMessage({ op: "frame", data: shot.data });
+        });
         frames++;
         const nextAt = started + frames * interval;
         const wait = nextAt - Date.now();

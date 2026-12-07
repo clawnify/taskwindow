@@ -770,6 +770,37 @@ test("gif_record starts its duration clock after withRendering finishes setup", 
   assert.ok(res.data.frames >= 1, `setup longer than duration must still capture frames, got ${res.data.frames}`);
 });
 
+test("gif_record keeps one screencast on normal frames and reattaches if detached between frames", async () => {
+  const mock = makeChrome();
+  let onDetach;
+  mock.chrome.debugger.onDetach.addListener = (fn) => (onDetach = fn);
+  mock.chrome.runtime.getContexts = async () => [{ contextType: "OFFSCREEN_DOCUMENT" }];
+  const frames = [];
+  mock.chrome.runtime.sendMessage = async (msg) => {
+    if (msg.op === "frame") frames.push(msg.data);
+    if (msg.op === "finish") return { ok: true, data: "R0lG", frames: frames.length, width: 100, height: 100 };
+    return { ok: true };
+  };
+  let shots = 0;
+  const real = mock.chrome.debugger.sendCommand;
+  const { token, tabId } = await session(mock);
+  const cdp = await import(pathToFileURL(join(TOOLS, "cdp.js")).href);
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    await real(src, method, params);
+    if (method === "Page.captureScreenshot") {
+      shots++;
+      if (shots === 1) cdp.dropTabState(tabId); // simulate Chrome detaching between frame 1 and frame 2
+      return { data: `frame-${shots}` };
+    }
+    return {};
+  };
+  const { gifRecord } = await import(pathToFileURL(join(TOOLS, "gif.js")).href + `?t=${++loadCount}`);
+
+  const res = await gifRecord({ tabId, sessionToken: token, duration: 0.25, fps: 10 });
+  assert.ok(res.data.frames >= 2, `recording recovered after mid-GIF detach, got ${res.data.frames} frames`);
+  void onDetach;
+});
+
 test("humanIdle caps slow wander stops to its time budget", async () => {
   const mock = makeChrome();
   const { human, tabId } = await session(mock);

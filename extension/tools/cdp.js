@@ -377,33 +377,25 @@ async function attachAndEnable(tabId) {
 function stopScreencast(tabId) {
   if (!ATTACHED.has(tabId) || RENDERING.has(tabId) || (RENDER_LEASES.get(tabId)?.size || 0) > 0) return;
   SCREENCASTING.delete(tabId);
-  const stop = chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast");
-  stoppingScreencast.set(tabId, stop);
-  stop.then(
-    () => {
-      if (stoppingScreencast.get(tabId) === stop) stoppingScreencast.delete(tabId);
-    },
-    () => {
-      if (stoppingScreencast.get(tabId) !== stop || !ATTACHED.has(tabId)) return;
-      stoppingScreencast.delete(tabId);
+  const pending = (async () => {
+    try {
+      await chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast");
+    } catch {
+      if (stoppingScreencast.get(tabId) !== pending || !ATTACHED.has(tabId)) return;
       if (RENDERING.has(tabId) || (RENDER_LEASES.get(tabId)?.size || 0) > 0) {
         SCREENCASTING.add(tabId);
         return;
       }
-      const retry = chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast");
-      stoppingScreencast.set(tabId, retry);
-      retry.then(
-        () => {
-          if (stoppingScreencast.get(tabId) === retry) stoppingScreencast.delete(tabId);
-        },
-        () => {
-          if (stoppingScreencast.get(tabId) !== retry || !ATTACHED.has(tabId)) return;
-          stoppingScreencast.delete(tabId);
-          SCREENCASTING.add(tabId);
-        }
-      );
+      try {
+        await chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast");
+      } catch {
+        if (stoppingScreencast.get(tabId) === pending && ATTACHED.has(tabId)) SCREENCASTING.add(tabId);
+      }
+    } finally {
+      if (stoppingScreencast.get(tabId) === pending) stoppingScreencast.delete(tabId);
     }
-  );
+  })();
+  stoppingScreencast.set(tabId, pending);
 }
 
 /**
@@ -430,9 +422,11 @@ function acquireRenderLease(tabId) {
  * dialog race so a late-settling start after a dialog closes is stopped if no
  * lease or permanent keepRendering remains.
  */
-function startScreencast(tabId) {
-  stoppingScreencast.delete(tabId);
-  if (SCREENCASTING.has(tabId)) return Promise.resolve();
+async function startScreencast(tabId) {
+  while (stoppingScreencast.has(tabId)) {
+    await raceDialog(tabId, stoppingScreencast.get(tabId));
+  }
+  if (SCREENCASTING.has(tabId)) return;
   let pending = startingScreencast.get(tabId);
   if (!pending) {
     assertNoDialog(tabId);
