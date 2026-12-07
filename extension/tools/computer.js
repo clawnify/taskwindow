@@ -1,6 +1,6 @@
 import { resolveTab } from "./tabs.js";
 import { indicator, locateElement } from "./page.js";
-import { withDebugger, send } from "./cdp.js";
+import { withRendering, send } from "./cdp.js";
 import {
   humanClick, humanScroll, humanType, humanIdle, glideTo, noteCursor,
   SCROLL_FLOOR_PX, PASTE_THRESHOLD,
@@ -201,9 +201,11 @@ const ON_ELEMENT = new Set(["left_click", "right_click", "middle_click", "double
 export async function computer(params) {
   if (ON_ELEMENT.has(params.action) && (params.ref || params.selector)) {
     const target = await resolveTab(params.tabId, params.sessionToken);
-    const at = await locateElement(target.id, { ref: params.ref, selector: params.selector });
-    const result = await computer({ ...params, ref: undefined, selector: undefined, x: at.x, y: at.y, targetWidth: params.targetWidth ?? at.width });
-    return { ...result, text: `${result.text}, on ${at.target}` };
+    return withRendering(target.id, async (tabId) => {
+      const at = await locateElement(tabId, { ref: params.ref, selector: params.selector });
+      const result = await computer({ ...params, ref: undefined, selector: undefined, x: at.x, y: at.y, targetWidth: params.targetWidth ?? at.width });
+      return { ...result, text: `${result.text}, on ${at.target}` };
+    });
   }
   // A click with no target used to land at (0, 0), the page's top-left corner:
   // what an older daemon sends when it drops a ref it does not know.
@@ -231,7 +233,7 @@ export async function computer(params) {
   }
 
   if (action === "screenshot") {
-    return withDebugger(tab.id, async (tabId) => {
+    return withRendering(tab.id, async (tabId) => {
       // Input.dispatchMouseEvent takes CSS pixels, but Page.captureScreenshot
       // renders device pixels: on a Retina display (or a zoomed page) the raw
       // image is 2x the coordinate space, so a click read off it lands ~2x too
@@ -268,8 +270,10 @@ export async function computer(params) {
 
   // Input goes to the tab as it is, hidden or not: CDP delivers mouse, wheel
   // and key events to a background tab (verified in Chrome, see README), so
-  // nothing here ever changes which tab a window shows.
-  return withDebugger(tab.id, async (tabId) => {
+  // nothing here ever changes which tab a window shows. A temporary screencast
+  // (withRendering) keeps Chrome's compositor awake during the call so pointer
+  // steps and scroll gestures do not throttle to ~1 Hz.
+  return withRendering(tab.id, async (tabId) => {
     switch (action) {
       case "left_click":
       case "right_click":
@@ -359,7 +363,7 @@ export async function computer(params) {
         const jiggle = params.dy ?? 0;
         const stops = await humanIdle(tabId, { jiggle });
         return {
-          text: `idled: cursor drifted through ${stops} stops${jiggle ? ` plus a ${jiggle}px scroll jiggle (returned to the same offset)` : ""}`,
+          text: `idled: cursor drifted through ${stops} stop${stops === 1 ? "" : "s"}${jiggle ? ` plus a ${jiggle}px scroll jiggle (returned to the same offset)` : ""}`,
         };
       }
       default:

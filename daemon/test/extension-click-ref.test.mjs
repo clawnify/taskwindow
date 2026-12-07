@@ -34,12 +34,26 @@ const locates = (mock) => mock.messages.filter((m) => m.msg?.op === "locate");
 
 test("a click by ref lands on the centre the page reports, and says what it clicked", async () => {
   const mock = makeChrome();
-  mock.hooks.message = (_tabId, msg) =>
-    msg.op === "locate" ? { ok: true, x: 412, y: 236, width: 96, target: 'button "Save" (e12)' } : { ok: true };
+  const order = [];
+  const realSend = mock.chrome.debugger.sendCommand;
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    if (method === "Page.startScreencast" || method === "Page.stopScreencast" || params?.type === "mousePressed") {
+      order.push(params?.type || method);
+    }
+    return realSend(src, method, params);
+  };
+  mock.hooks.message = (_tabId, msg) => {
+    if (msg.op === "locate") {
+      order.push("locate");
+      return { ok: true, x: 412, y: 236, width: 96, target: 'button "Save" (e12)' };
+    }
+    return { ok: true };
+  };
   const { computer, token, tabId } = await session(mock);
   const res = await computer({ action: "left_click", ref: "e12", human: false, tabId, sessionToken: token });
   assert.deepEqual(locates(mock).map((m) => m.msg.params), [{ ref: "e12", selector: undefined }]);
   assert.deepEqual(pressed(mock).map((c) => [c.params.x, c.params.y]), [[412, 236]]);
+  assert.deepEqual(order, ["Page.startScreencast", "locate", "mousePressed", "Page.stopScreencast"]);
   assert.match(res.text, /left_click at \(412, 236\).*, on button "Save" \(e12\)$/);
 });
 

@@ -636,3 +636,182 @@ test("a one-step move says 'point', not 'points'", async () => {
   const moved = await computer({ action: "mouse_move", human: true, x: 490, y: 130, tabId, sessionToken: token });
   assert.match(moved.text, /along 1 point$/);
 });
+
+/* ----------------------------------------------------- background budgets */
+
+test("computer screenshot and clicks temporarily wake rendering and stop it afterwards", async () => {
+  const mock = makeChrome();
+  const real = mock.chrome.debugger.sendCommand;
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    await real(src, method, params);
+    if (method === "Page.getLayoutMetrics") {
+      return {
+        cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        cssContentSize: { width: 1280, height: 800 },
+      };
+    }
+    if (method === "Page.captureScreenshot") return { data: "" };
+    return {};
+  };
+  const { computer, token, tabId } = await session(mock);
+  mock.cdp.length = 0;
+
+  await computer({ action: "screenshot", tabId, sessionToken: token });
+  const shotMethods = mock.cdp.map((c) => c.method);
+  assert.ok(shotMethods.indexOf("Page.startScreencast") >= 0);
+  assert.ok(shotMethods.indexOf("Page.startScreencast") < shotMethods.indexOf("Page.captureScreenshot"));
+  assert.ok(shotMethods.indexOf("Page.captureScreenshot") < shotMethods.indexOf("Page.stopScreencast"));
+
+  mock.cdp.length = 0;
+  await computer({ action: "left_click", human: true, x: 400, y: 300, tabId, sessionToken: token });
+  const clickMethods = mock.cdp.map((c) => c.method);
+  assert.ok(clickMethods.indexOf("Page.startScreencast") >= 0);
+  assert.ok(clickMethods.indexOf("Page.startScreencast") < clickMethods.indexOf("Input.dispatchMouseEvent"));
+  assert.ok(clickMethods.lastIndexOf("Input.dispatchMouseEvent") < clickMethods.indexOf("Page.stopScreencast"));
+});
+
+test("glideTo and humanClick trim slow round trips to their wall-clock budget and still land on target", async () => {
+  const mock = makeChrome();
+  const { human, tabId } = await session(mock);
+  human.noteCursor(tabId, 50, 50);
+  mock.flags.cdpLatencyMs = 80; // 30 raw steps would take ~2.4s+; budget caps it tightly
+  mock.cdp.length = 0;
+  mock.messages.length = 0;
+
+  const start = Date.now();
+  const hit = await human.humanClick(tabId, {
+    x: 950, y: 650, button: "left", buttons: 1, clicks: 1, targetWidth: 24, budgetMs: 250,
+  });
+  const took = Date.now() - start;
+
+  const moves = mouse(mock, "mouseMoved");
+  const lastMove = moves[moves.length - 1].params;
+  const down = mouse(mock, "mousePressed")[0].params;
+  const up = mouse(mock, "mouseReleased")[0].params;
+  assert.ok(moves.length >= 2 && moves.length <= 8, `trimmed slow glide, sent ${moves.length} moves`);
+  assert.equal(hit.moves, moves.length, "micro-dwell skipped once budget is spent");
+  assert.deepEqual([lastMove.x, lastMove.y], [950, 650], "trimmed glide still lands on exact target");
+  assert.deepEqual([down.x, down.y], [950, 650]);
+  assert.deepEqual([up.x, up.y], [950, 650]);
+  assert.deepEqual(
+    shown(mock, "move").map((m) => [m.x, m.y]),
+    moves.map((c) => [c.params.x, c.params.y]),
+    "drawn cursor stays 1:1 with real moves"
+  );
+  assert.ok(took < 1100, `budgeted slow click should finish fast, took ${took}ms`);
+});
+
+test("fallback wheelTicks respects its time budget while preserving the exact total delta", async () => {
+  const mock = makeChrome();
+  const { human, tabId } = await session(mock);
+  const real = mock.chrome.debugger.sendCommand;
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    if (method === "Input.synthesizeScrollGesture") throw new Error("not found");
+    return real(src, method, params);
+  };
+  mock.flags.cdpLatencyMs = 80;
+  mock.cdp.length = 0;
+
+  const start = Date.now();
+  await human.humanScroll(tabId, { x: 400, y: 300, dx: 0, dy: 2400, budgetMs: 300 });
+  const took = Date.now() - start;
+
+  const wheels = mouse(mock, "mouseWheel");
+  const total = wheels.reduce((a, w) => a + w.params.deltaY, 0);
+  assert.ok(Math.abs(total - 2400) < 0.05, `total scroll delta must stay exact, got ${total}`);
+  assert.ok(took < 2000, `budgeted fallback scroll should stay well under 2s, took ${took}ms`);
+});
+
+test("fallback wheelTicks collapses remaining bursts into one wheel event once the scroll deadline expires", async () => {
+  const mock = makeChrome();
+  const { human, tabId } = await session(mock);
+  const real = mock.chrome.debugger.sendCommand;
+  let gestures = 0;
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    if (method === "Input.synthesizeScrollGesture") {
+      gestures++;
+      await new Promise((r) => setTimeout(r, 120));
+      throw new Error("not found");
+    }
+    return real(src, method, params);
+  };
+  mock.cdp.length = 0;
+
+  await human.humanScroll(tabId, { x: 400, y: 300, dx: 0, dy: 2400, budgetMs: 80 });
+
+  const wheels = mouse(mock, "mouseWheel");
+  assert.equal(gestures, 1, "unsupported gesture is not retried for remaining bursts");
+  assert.equal(wheels.length, 1, "expired fallback collapses remaining bursts into one wheel event");
+  const total = wheels.reduce((a, w) => a + w.params.deltaY, 0);
+  assert.ok(Math.abs(total - 2400) < 0.05, `total scroll delta stays exact, got ${total}`);
+});
+
+test("gif_record starts its duration clock after withRendering finishes setup", async () => {
+  const mock = makeChrome();
+  mock.chrome.runtime.getContexts = async () => [{ contextType: "OFFSCREEN_DOCUMENT" }];
+  const frames = [];
+  mock.chrome.runtime.sendMessage = async (msg) => {
+    if (msg.op === "frame") frames.push(msg.data);
+    if (msg.op === "finish") return { ok: true, data: "R0lG", frames: frames.length, width: 100, height: 100 };
+    return { ok: true };
+  };
+  const real = mock.chrome.debugger.sendCommand;
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    if (method === "Page.startScreencast") await new Promise((r) => setTimeout(r, 180));
+    await real(src, method, params);
+    if (method === "Page.captureScreenshot") return { data: "frame" };
+    return {};
+  };
+  const { token, tabId } = await session(mock);
+  const { gifRecord } = await import(pathToFileURL(join(TOOLS, "gif.js")).href + `?t=${++loadCount}`);
+
+  const res = await gifRecord({ tabId, sessionToken: token, duration: 0.15, fps: 10 });
+  assert.ok(res.data.frames >= 1, `setup longer than duration must still capture frames, got ${res.data.frames}`);
+});
+
+test("gif_record keeps one screencast on normal frames and reattaches if detached between frames", async () => {
+  const mock = makeChrome();
+  let onDetach;
+  mock.chrome.debugger.onDetach.addListener = (fn) => (onDetach = fn);
+  mock.chrome.runtime.getContexts = async () => [{ contextType: "OFFSCREEN_DOCUMENT" }];
+  const frames = [];
+  mock.chrome.runtime.sendMessage = async (msg) => {
+    if (msg.op === "frame") frames.push(msg.data);
+    if (msg.op === "finish") return { ok: true, data: "R0lG", frames: frames.length, width: 100, height: 100 };
+    return { ok: true };
+  };
+  let shots = 0;
+  const real = mock.chrome.debugger.sendCommand;
+  const { token, tabId } = await session(mock);
+  const cdp = await import(pathToFileURL(join(TOOLS, "cdp.js")).href);
+  mock.chrome.debugger.sendCommand = async (src, method, params) => {
+    await real(src, method, params);
+    if (method === "Page.captureScreenshot") {
+      shots++;
+      if (shots === 1) cdp.dropTabState(tabId); // simulate Chrome detaching between frame 1 and frame 2
+      return { data: `frame-${shots}` };
+    }
+    return {};
+  };
+  const { gifRecord } = await import(pathToFileURL(join(TOOLS, "gif.js")).href + `?t=${++loadCount}`);
+
+  const res = await gifRecord({ tabId, sessionToken: token, duration: 0.25, fps: 10 });
+  assert.ok(res.data.frames >= 2, `recording recovered after mid-GIF detach, got ${res.data.frames} frames`);
+  void onDetach;
+});
+
+test("humanIdle caps slow wander stops to its time budget", async () => {
+  const mock = makeChrome();
+  const { human, tabId } = await session(mock);
+  human.noteCursor(tabId, 200, 200);
+  mock.flags.cdpLatencyMs = 80;
+  mock.cdp.length = 0;
+
+  const start = Date.now();
+  const stops = await human.humanIdle(tabId, { budgetMs: 250 });
+  const took = Date.now() - start;
+
+  assert.ok(stops >= 1 && stops <= 4);
+  assert.ok(took < 1400, `budgeted slow idle should finish quickly, took ${took}ms`);
+});
