@@ -24,6 +24,7 @@ test("a store build whose token the daemon rejects forgets it and pairs again by
   const port = server.address().port;
 
   const storage = new Map([["token", "old-token"], ["port", port]]);
+  let readFailed = false;
   globalThis.WebSocket = WebSocket;
   if (!globalThis.navigator) globalThis.navigator = { userAgent: "test" };
   // The extension keeps redialling forever, as it should in Chrome; here that
@@ -41,6 +42,11 @@ test("a store build whose token the daemon rejects forgets it and pairs again by
       onChanged: { addListener() {} },
       local: {
         async get(keys) {
+          // One failed read must not cost the profile id for good.
+          if (keys.includes("profileId") && !readFailed) {
+            readFailed = true;
+            throw new Error("storage unavailable");
+          }
           const out = {};
           for (const k of keys) if (storage.has(k)) out[k] = storage.get(k);
           return out;
@@ -68,6 +74,11 @@ test("a store build whose token the daemon rejects forgets it and pairs again by
     assert.equal(isConnected(), true, "reconnected after the rejection");
     assert.equal(storage.get("token"), "rotated-token");
     assert.equal(pairs.length, 1);
+
+    // The daemon tells Chrome profiles apart by an id that outlives the worker.
+    while (!bridge.lastHello && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    assert.match(storage.get("profileId"), /^[0-9a-f-]{36}$/);
+    assert.equal(bridge.lastHello.profileId, storage.get("profileId"));
   } finally {
     bridge.stop();
     server.close();

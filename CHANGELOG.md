@@ -3,6 +3,31 @@
 The section matching a release tag becomes that release's notes on GitHub, so
 write these for users. Add the version's section before tagging.
 
+## 0.2.26
+
+### Fixed
+
+**An agent is told when its Chrome was swapped for another one.** With
+TaskWindow in two Chromes or profiles on one daemon, each takes the connection
+from the other. An agent's calls then landed in whichever held it: its own tabs
+came back as "Access denied", and `tabs_create` with its `sessionToken` quietly
+opened a second tab group in the other Chrome, with other logins. Now a session
+belongs to the Chrome its tabs are in. While another one is connected, its calls
+are not sent, and the error says the Chrome connection changed and how to go on.
+The session works again as soon as its own Chrome is back.
+
+**Two Chromes competing for the daemon are named.** After two takeovers within a
+minute, tool errors, `tabs_list`, `tabs_create` and `taskwindow_status`
+(`recovery`) say so, and that TaskWindow should stay enabled in only one of
+them. The takeovers themselves still happen.
+
+To recognise a Chrome that reconnects, the extension now sends the daemon a
+random id for its profile. It is kept in the extension's local storage and goes
+only to the daemon on your machine. Until Chrome installs this version from the
+Web Store, the daemon asks the connected Chrome whether it holds the session's
+tabs after each takeover. One case waits for the new extension: one Chrome
+quits and a different one connects afterwards, with no takeover in between.
+
 ## 0.2.25
 
 ### Changed

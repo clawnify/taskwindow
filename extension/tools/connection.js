@@ -45,6 +45,24 @@ async function settings() {
   };
 }
 
+let profileIdOnce;
+/**
+ * A random id for this Chrome profile, so the daemon can tell it reconnecting
+ * from another Chrome taking over. Kept beside the session groups, so it lasts
+ * exactly as long as they do. Null if storage fails: the daemon copes without,
+ * and the next connection tries again.
+ */
+function profileId() {
+  profileIdOnce ??= (async () => {
+    const stored = await chrome.storage.local.get(["profileId"]);
+    if (stored.profileId) return stored.profileId;
+    const id = crypto.randomUUID();
+    await chrome.storage.local.set({ profileId: id });
+    return id;
+  })().catch(() => (profileIdOnce = null));
+  return profileIdOnce;
+}
+
 async function handleToolCall(msg) {
   let result = null;
   let ok = true;
@@ -111,7 +129,7 @@ export function isIdle(quietMs) {
 
 async function connect() {
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
-  const { port, token } = await settings();
+  const [{ port, token }, profile] = await Promise.all([settings(), profileId()]);
   if (!token) {
     connected = false;
     broadcastStatus();
@@ -162,6 +180,7 @@ async function connect() {
         protocol: 1,
         version,
         id: chrome.runtime.id,
+        profileId: profile,
         userAgent: navigator.userAgent,
         attachedTabs: [...ATTACHED],
       })
