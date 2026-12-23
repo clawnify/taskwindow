@@ -20,6 +20,9 @@ party.
 - **Pairing is local.** A short-lived, single-use code pairs the extension to
   your daemon; the long-lived bearer token is stored in your browser's local
   extension storage and in `~/.taskwindow/token` on your machine.
+- **A random profile id.** The extension keeps a random id in its local storage
+  and sends it only to your daemon, so the daemon can tell one Chrome profile
+  from another. It is not derived from you, your account or your machine.
 - **No telemetry.** No usage statistics, crash reports, or tracking of any
   kind are collected or transmitted.
 - **Update check.** The daemon (not the extension) asks the public npm

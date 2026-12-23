@@ -532,6 +532,13 @@ export function registerTools(server, { bridge, version, updates = null, logger 
       delete inputSchema.save_to_disk;
       delete inputSchema.human;
     }
+    // Said where an agent looks when the browser seems wrong: errors, and the
+    // two calls that show or open a session's tabs.
+    const warnContention = (mcp) => {
+      const warning = mcp.isError || def.name === "tabs_list" || def.name === "tabs_create" ? bridge.contention : null;
+      if (warning) mcp.content.push({ type: "text", text: warning });
+      return mcp;
+    };
     server.registerTool(def.name, { description: def.description, inputSchema }, async (args) => {
       try {
         // The sessionToken is stated once, in the first tabs_create result, and
@@ -556,9 +563,11 @@ export function registerTools(server, { bridge, version, updates = null, logger 
               latestVersion: updates?.latest ?? null,
               extensionConnected: connected,
               extensionVersion: bridge.lastHello?.version || null,
-              recovery: connected
-                ? null
-                : "Open Chrome and enable TaskWindow. If it remains disconnected, run `taskwindow doctor`, then `taskwindow pair`.",
+              recovery:
+                bridge.contention ??
+                (connected
+                  ? null
+                  : "Open Chrome and enable TaskWindow. If it remains disconnected, run `taskwindow doctor`, then `taskwindow pair`."),
               update: notice(),
             },
           });
@@ -577,7 +586,7 @@ export function registerTools(server, { bridge, version, updates = null, logger 
           }
           return toMcpResult(result);
         }
-        if (def.name === "browser_batch") return echoSession(await runBatch(args, bridge, logger));
+        if (def.name === "browser_batch") return warnContention(echoSession(await runBatch(args, bridge, logger)));
         // save_to_disk is a daemon-side concern: the extension has no disk
         // access, so it is stripped here and applied to the returned image.
         const { save_to_disk, ...forwardedArgs } = args;
@@ -613,10 +622,10 @@ export function registerTools(server, { bridge, version, updates = null, logger 
           const line = notice();
           if (line) mcp.content.push({ type: "text", text: line });
         }
-        return echoSession(mcp);
+        return warnContention(echoSession(mcp));
       } catch (err) {
         logger.error(`[mcp] ${def.name} failed:`, err.message);
-        return { content: [{ type: "text", text: `Error: ${err.message}` }], isError: true };
+        return warnContention({ content: [{ type: "text", text: `Error: ${err.message}` }], isError: true });
       }
     });
   }

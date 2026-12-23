@@ -68,6 +68,11 @@ test("a store build whose token the daemon rejects forgets it and pairs again by
     assert.equal(isConnected(), true, "reconnected after the rejection");
     assert.equal(storage.get("token"), "rotated-token");
     assert.equal(pairs.length, 1);
+
+    // The daemon tells Chrome profiles apart by an id that outlives the worker.
+    while (!bridge.lastHello && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    assert.match(storage.get("profileId"), /^[0-9a-f-]{36}$/);
+    assert.equal(bridge.lastHello.profileId, storage.get("profileId"));
   } finally {
     bridge.stop();
     server.close();
