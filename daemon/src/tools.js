@@ -563,11 +563,9 @@ export function registerTools(server, { bridge, version, updates = null, logger 
               latestVersion: updates?.latest ?? null,
               extensionConnected: connected,
               extensionVersion: bridge.lastHello?.version || null,
-              recovery:
-                bridge.contention ??
-                (connected
-                  ? null
-                  : "Open Chrome and enable TaskWindow. If it remains disconnected, run `taskwindow doctor`, then `taskwindow pair`."),
+              recovery: connected
+                ? bridge.contention ?? null
+                : "Open Chrome and enable TaskWindow. If it remains disconnected, run `taskwindow doctor`, then `taskwindow pair`.",
               update: notice(),
             },
           });

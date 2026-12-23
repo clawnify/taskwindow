@@ -23,9 +23,10 @@ export class Bridge {
    * `pingIntervalMs` / `silenceMs`: the extension sends an application-level
    * ping every 20s, so 65s without any message from it means its end of the
    * socket is dead (a laptop sleep can leave it half-open, readyState still
-   * OPEN) — tests shrink both.
+   * OPEN). `askTimeoutMs`: how long a Chrome has to say whether it holds a
+   * session. Tests shrink all three.
    */
-  constructor({ token, logger = console, pingIntervalMs = 25_000, silenceMs = 65_000 }) {
+  constructor({ token, logger = console, pingIntervalMs = 25_000, silenceMs = 65_000, askTimeoutMs = 10_000 }) {
     this.token = token;
     this.logger = logger;
     this.ext = null; // active extension WebSocket
@@ -43,6 +44,7 @@ export class Bridge {
     this.wss = null;
     this.pingIntervalMs = pingIntervalMs;
     this.silenceMs = silenceMs;
+    this.askTimeoutMs = askTimeoutMs;
   }
 
   start(httpServer) {
@@ -60,7 +62,8 @@ export class Bridge {
       if (this.ext && this.ext !== ws) {
         this.logger.log("[bridge] replacing existing extension connection");
         // A Chrome redialling closes its old socket or had lost it, so one that
-        // is open and was heard from lately belongs to another Chrome.
+        // is open and was heard from lately belongs to another Chrome. Counted
+        // whatever its profileId: a copied profile carries the same one.
         const now = Date.now();
         if (this.ext.readyState === 1 && now - this.lastExtMessage < LIVE_MS) {
           this.takeovers++;
@@ -147,11 +150,15 @@ export class Bridge {
   /** Is the Chrome connected now the one `token`'s tabs are in, last seen as `own`? */
   async #holdsSession(token, own) {
     if (own.profileId) return own.profileId === this.chrome.profileId;
-    // An extension that sends no profile id. If nothing took the connection
-    // over in between, it is the same Chrome reconnecting; otherwise ask this
-    // one: tabs_list puts a task on the tabs in the session's own groups only.
-    if (own.takeovers !== this.chrome.takeovers) {
-      const { data } = await this.#send("tabs_list", { sessionToken: token }, 10_000);
+    // The session dates from an extension that sent no profile id. If this one
+    // sends none either and nothing took the connection over in between, it is
+    // taken for the same Chrome reconnecting; otherwise ask it: tabs_list puts
+    // a task on the tabs in the session's own groups only.
+    if (this.chrome.profileId || own.takeovers !== this.chrome.takeovers) {
+      const { data } = await this.#send("tabs_list", { sessionToken: token }, this.askTimeoutMs).catch((err) => {
+        if (err.code !== "TIMEOUT") throw err;
+        throw new Error("Chrome did not say in time whether it holds this session's tabs; this call was not sent. Retry it in a moment.");
+      });
       if (!Array.isArray(data) || !data.some((tab) => tab.task)) return false;
     }
     this.#bindSession(token, this.chrome);

@@ -141,9 +141,9 @@ test("other tools' timeouts warn against blind repeats; non-timeout errors pass 
  * extension: a tab id from the other Chrome is "Access denied", tabs_list is
  * empty, and tabs_create happily opens one.
  */
-async function twoChromes(t) {
+async function twoChromes(t, opts = {}) {
   const log = logger();
-  const bridge = new Bridge({ token: TOKEN, logger: log });
+  const bridge = new Bridge({ token: TOKEN, logger: log, ...opts });
   const server = http.createServer();
   bridge.start(server);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -156,7 +156,7 @@ async function twoChromes(t) {
   });
 
   /** One Chrome profile; `profileId` undefined stands for an extension before 0.2.26. */
-  function chromeProfile({ profileId, firstTab, allowAllTabs = false }) {
+  function chromeProfile({ profileId, firstTab, allowAllTabs = false, mute = false }) {
     const tabs = new Map(); // tab id -> sessionToken
     const seen = [];
     let nextTab = firstTab;
@@ -188,6 +188,7 @@ async function twoChromes(t) {
           const msg = JSON.parse(raw.toString());
           if (msg.type !== "tool_call") return;
           seen.push(msg.tool);
+          if (mute) return;
           const { result, error } = answer(msg);
           ws.send(JSON.stringify({ type: "tool_result", id: msg.id, ok: !error, result, error }));
         });
@@ -323,8 +324,33 @@ for (const allowAllTabs of [false, true]) {
   });
 }
 
+test("a session from before the profile id is only followed into a Chrome that holds it", async (t) => {
+  const { bridge, chromeProfile, call, open } = await twoChromes(t);
+  const old = await chromeProfile({ firstTab: 10 }).connect();
+  const sessionToken = await open();
+  old.ws.close();
+  while (bridge.connected) await wait(2);
+  const other = chromeProfile({ profileId: "profile-b", firstTab: 90 });
+  await other.connect();
+  assert.match((await call("tabs_create", { url: "https://a.example", task: "Job", sessionToken })).text, /The Chrome connection changed/);
+  assert.deepEqual(other.seen, ["tabs_list"]);
+});
+
+test("a Chrome that does not say whether it holds the session gets no call, and the error says so", async (t) => {
+  const { chromeProfile, call, open } = await twoChromes(t, { askTimeoutMs: 40 });
+  await chromeProfile({ firstTab: 10 }).connect();
+  const sessionToken = await open();
+  const mute = chromeProfile({ firstTab: 90, mute: true });
+  await mute.connect();
+  const res = await call("computer", { action: "left_click", x: 1, y: 1, sessionToken });
+  assert.equal(res.isError, true);
+  assert.match(res.text, /this call was not sent/);
+  assert.doesNotMatch(res.text, /may still/);
+  assert.deepEqual(mute.seen, ["tabs_list"]);
+});
+
 test("Chromes that keep taking over from each other are named in errors, tab listings and status", async (t) => {
-  const { chromeProfile, call, open } = await twoChromes(t);
+  const { bridge, chromeProfile, call, open } = await twoChromes(t);
   const a = chromeProfile({ profileId: "profile-a", firstTab: 10 });
   const b = chromeProfile({ profileId: "profile-b", firstTab: 90 });
   const competing = /competing for this daemon \(\d+ takeovers in the last 60s\)/;
@@ -336,7 +362,7 @@ test("Chromes that keep taking over from each other are named in errors, tab lis
   assert.equal((await status()).recovery, null, "one takeover is not a fight");
   assert.doesNotMatch((await call("tabs_list", { sessionToken })).text, competing);
 
-  await a.connect();
+  const last = await a.connect();
   assert.match((await status()).recovery, competing);
   assert.equal((await status()).extensionConnected, true);
   assert.match((await call("tabs_list", { sessionToken })).text, competing);
@@ -344,6 +370,11 @@ test("Chromes that keep taking over from each other are named in errors, tab lis
   assert.match((await call("read_page", { tabId: 99, sessionToken })).text, competing, "a tool error");
   assert.match((await call("browser_batch", { steps: [{ tool: "read_page", params: { tabId: 99 } }], sessionToken })).text, competing, "a batch error");
   assert.doesNotMatch((await call("read_page", { tabId: 10, sessionToken })).text, competing, "not on every answer");
+
+  // Both gone: opening Chrome comes first, whatever happened a moment ago.
+  last.ws.close();
+  while (bridge.connected) await wait(2);
+  assert.match((await status()).recovery, /^Open Chrome and enable TaskWindow/);
 });
 
 test("a Chrome redialling over a socket that went silent is not a takeover", async (t) => {

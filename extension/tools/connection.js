@@ -49,7 +49,8 @@ let profileIdOnce;
 /**
  * A random id for this Chrome profile, so the daemon can tell it reconnecting
  * from another Chrome taking over. Kept beside the session groups, so it lasts
- * exactly as long as they do. Null if storage fails: the daemon copes without.
+ * exactly as long as they do. Null if storage fails: the daemon copes without,
+ * and the next connection tries again.
  */
 function profileId() {
   profileIdOnce ??= (async () => {
@@ -58,7 +59,7 @@ function profileId() {
     const id = crypto.randomUUID();
     await chrome.storage.local.set({ profileId: id });
     return id;
-  })().catch(() => null);
+  })().catch(() => (profileIdOnce = null));
   return profileIdOnce;
 }
 
